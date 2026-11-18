@@ -38,7 +38,7 @@ export class Composer {
     this.staging = []; // { owner, how }: attachments still being copied
     this.sendQueued = false; // Enter came while attaching: send once the files are in
     this.clearedAt = 0; // the last Ctrl+C that emptied the box
-    // A paste with no text: a picture or files copied in Explorer.
+    // A paste with no text: a picture, or files copied in a file manager.
     this.input.on("paste_other", (_event, cx) => this.attach("paste", [], cx));
     // Enter that reached the box's own binding instead of ours (keys.js): it has
     // broken the line already. Shift+Enter keeps the break; Enter takes it back and sends.
