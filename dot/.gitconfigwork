@@ -11,16 +11,6 @@
 	process = git-lfs filter-process
 	required = true
 
-[credential]
-	useHttpPath = true
-
-[credential "https://dev.azure.com"]
-	useHttpPath = true
-
-[credential "https://ch03git.phonak.com"]
-    user = 13lbise
-    provider = generic
-
 # Force using ssh (handles both with and without username in URL)
 [url "git@ch03git.phonak.com:"]
 	insteadOf = https://ch03git.phonak.com/
