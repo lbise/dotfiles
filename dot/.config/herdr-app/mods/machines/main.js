@@ -1,0 +1,697 @@
+// Machines: the work machines Leo tracks in Herdr, HIL setups and plain ones, and their upkeep.
+// Work only (home folder of user 13lbise); leo-tabs and prefix hide it elsewhere.
+// The list is localStorage "machines": [{ host, target, gen, nick }]. `nick`, optional, is Leo's
+// name for it, shown small beside the hostname. The list's order is the panel's: drag a row, or J/K. The hardware comes from the
+// hostname (model.js hardware()); `gen`, the ASIC generation (TO4/TO5), is Leo's choice and
+// defaults to TO4. Each machine is matched to its Herdr machine by hostname (hc machine ls).
+// probe.py runs on each (python3 -c) on open, every few minutes and on Refresh: env, branches,
+// work only that machine has, runs in progress and the latest sanity run.
+// Add: a host Herdr has is just listed; otherwise a terminal runs `dotfiles-fleet add` (ssh key,
+// fleet host list, Herdr) on WSL (Windows) or here (Linux), and the panel waits for Herdr to have it.
+// The Add form also asks whether to install dotfiles (complete installer, sudo) and andromeda (which
+// env); the same terminal then installs what the machine lacks (dotfiles-fleet add --dotfiles
+// --andromeda GEN). Set up does that later for a listed machine (dotfiles-fleet setup).
+// Release: Herdr forgets the machine (hc machine rm) and the fleet list drops it; nothing on the
+// machine changes. Actions open a terminal tab on the machine so their output and prompts show:
+// dotfiles update (or every machine's at once, from the header), andromeda update (pull, extract, update) and env switch (extract --force to the
+// chosen gen). The andromeda ones wipe _obj, so they ask twice, and they are refused while a
+// checkout has tracked changes (extract --force resets them) or a run of mine is going.
+// A side panel (layouts/leo.json's `machines` block), opened from the Machines button in the tab bar
+// or leo-tabs.machines, maximized with leo-tabs.max (mods/leo-tabs). Keyboard: see HELP.
+
+import { View, div, svg } from "gpui-kit";
+import { Input, InputState, ScrollHandle, h_flex, v_flex } from "gpui-base";
+import { appHome, checking, exec, hc, home, layout, nextCommand, readTextFile, run, spaces, theme } from "herdr";
+import { GENS, bare, blockers, groups, hardware, onlyHere, sanityLine, short, target, unpushed } from "./model.js";
+
+const WORK = /[\\/]13lbise$/i.test(home());
+const WINDOWS = appHome().includes("\\");
+const MONO = "Geist Mono";
+const CLEAR = "#00000000";
+const ICONS = "mods/machines/icons";
+const POLL_MS = 3 * 60 * 1000;
+const ADD_POLL_MS = 5000;
+const ADD_WAIT_MS = 10 * 60 * 1000;
+const TIMEOUT_MS = 60000;
+const HELP = ["j/k move", "J/K reorder", "enter open", "i details", "d dotfiles", "D dotfiles everywhere", "a andromeda", "s switch env", "t TO4/TO5",
+  "e nickname", "u set up", "n add", "w sanity report", "r refresh", "m maximize", "q close"];
+
+const quote = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+/** dotfiles-fleet add/setup options: install dotfiles, andromeda extracted to `env` ("TO4"; null: none). */
+const setupFlags = (dotfiles, env) => [dotfiles && "--dotfiles", env && `--andromeda ${env.toLowerCase()}`].filter(Boolean).join(" ");
+
+export default class Machines extends View {
+  init(_props, cx) {
+    this.reports = {}; // host -> its last probe report
+    this.status = {}; // host -> { state: "loading" | "ok" | "error", error }
+    this.herdr = new Map(); // host -> { name, state } from hc machine ls
+    this.fleet = undefined; // where dotfiles-fleet runs: WSL's machine name (Windows), null (here, Linux)
+    this.adding = {}; // host -> when its dotfiles-fleet add started
+    this.errors = {}; // host -> what the last add or release said
+    this.details = new Set(); // hosts whose details are open
+    this.confirm = ""; // the action waiting for its second press
+    this.at = 0; // the row the keyboard is on
+    this.help = false;
+    this.form = false; // the Add form is open
+    this.formDot = true; // install dotfiles
+    this.formEnv = undefined; // andromeda env to install (null: none); undefined: from the hostname
+    this.formError = "";
+    this.typing = false;
+    this.naming = ""; // the host whose nickname is being typed
+    this.pressed = null; // the host whose row is being dragged
+    this.over = null; // the host whose row it would drop on
+    this.handle = cx.focus_handle();
+    this.scroll = ScrollHandle.new();
+    this.field = InputState.new({ placeholder: "Hostname, e.g. pevb105" });
+    this.field.on("submit", (_e, cx) => this.submit(cx));
+    this.field.on("change", (_e, cx) => { this.formError = ""; cx.notify(); });
+    this.field.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+    this.field.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    this.nameField = InputState.new({ placeholder: "Nickname; empty for none" });
+    this.nameField.on("submit", (_e, cx) => { this.endRename(true); cx.notify(); });
+    this.nameField.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+    // Clicking elsewhere keeps what was typed, and leaves focus where it went.
+    this.nameField.on("blur", (_e, cx) => { this.typing = false; this.endRename(true, false); cx.notify(); });
+    // "focus": leo-tabs showed the panel, or pane.go moved here (mod.json "focusable").
+    cx.spawn(async (cx) => {
+      for (;;) {
+        if ((await nextCommand()) === "focus") (this.form ? this.field : this.handle).focus();
+        cx.notify();
+      }
+    });
+    try { this.list = JSON.parse(localStorage.getItem("machines") || "null"); } catch { this.list = null; }
+    if (!WORK || checking()) return;
+    cx.spawn(async (cx) => {
+      this.script = await readTextFile(`${appHome()}/mods/machines/probe.py`);
+      this.refresh(cx);
+    });
+    cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
+    cx.timer.every(ADD_POLL_MS, (cx) => { if (Object.keys(this.adding).length) this.refresh(cx, true); });
+  }
+
+  save() {
+    localStorage.setItem("machines", JSON.stringify(this.list));
+  }
+
+  /** The Herdr machines by hostname; `adds`: only look for machines being added. */
+  async refresh(cx, adds = false) {
+    if (!this.script || this.listing) return;
+    this.listing = true;
+    try {
+      const r = await hc(["machine", "ls", "--json"]);
+      if (r.code === 0) {
+        const all = JSON.parse(r.stdout).machines.filter((m) => !m.temporary && m.host);
+        this.herdr = new Map(all.map((m) => [m.host.toLowerCase(), { name: m.name, state: m.state }]));
+        this.fleet = WINDOWS ? all.find((m) => /^wsl(\.exe)?\b/i.test(m.target || ""))?.name : null;
+        if (this.list === null) this.migrate();
+      }
+    } catch { /* keeps the last list; probes report unreachable machines */ }
+    this.listing = false;
+    if (this.list === null) return cx.notify();
+    for (const [host, at] of Object.entries(this.adding)) {
+      if (this.herdr.has(host)) { delete this.adding[host]; this.probe(host, cx); }
+      else if (Date.now() - at > ADD_WAIT_MS) delete this.adding[host];
+    }
+    if (!adds) for (const { host } of this.list) this.probe(host, cx);
+    cx.notify();
+  }
+
+  /** The panel used to list every machine with a harness config ("known", by Herdr name). */
+  migrate() {
+    let known = [];
+    try { known = JSON.parse(localStorage.getItem("known") || "[]"); } catch { /* none */ }
+    const hosts = [...this.herdr].filter(([, m]) => known.includes(m.name)).map(([host]) => host);
+    // gen null: taken from the env andromeda has extracted on the first probe.
+    this.list = hosts.map((host) => ({ host, target: host, gen: null }));
+    this.save();
+    localStorage.removeItem("known");
+  }
+
+  probe(host, cx) {
+    const m = this.herdr.get(host);
+    if (!m || this.status[host]?.state === "loading") return;
+    this.status[host] = { state: "loading" };
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("python3", ["-c", this.script], { on: m.name, timeout: TIMEOUT_MS });
+        if (r.code !== 0) throw new Error((r.stderr || `exit ${r.code}`).trim().split("\n").pop());
+        const report = JSON.parse(r.stdout);
+        this.reports[host] = report;
+        const entry = this.entry(host), env = report.andromeda?.env?.toUpperCase();
+        if (entry && !entry.gen && (env || hardware(host, report.asics))) {
+          entry.gen = GENS.includes(env) ? env : GENS[0];
+          this.save();
+        }
+        this.status[host] = { state: "ok" };
+      } catch (error) {
+        this.status[host] = { state: "error", error: String(error.message || error).split("\n")[0] };
+      }
+      cx.notify();
+    });
+  }
+
+  entry(host) {
+    return this.list?.find((e) => e.host === host);
+  }
+
+  /** The machines listed, in order. */
+  hosts() {
+    return (this.list || []).map((e) => e.host);
+  }
+
+  /** Puts `host` at position `to` of the list. */
+  move(host, to) {
+    const from = this.hosts().indexOf(host);
+    if (from < 0 || to < 0 || to >= this.list.length || from === to) return;
+    const [entry] = this.list.splice(from, 1);
+    this.list.splice(to, 0, entry);
+    this.save();
+    this.at = to;
+    this.scroll.scroll_to_item(to);
+  }
+
+  /** Asks for a second press before `then` runs; the question goes away after a while. */
+  confirmed(key, cx, then) {
+    if (this.confirm === key) {
+      this.confirm = "";
+      return then();
+    }
+    this.confirm = key;
+    cx.timer.after(4000, (cx) => { if (this.confirm === key) { this.confirm = ""; cx.notify(); } });
+    cx.notify();
+  }
+
+  /** Runs `script` in bash in a new tab on `machine` (null: here), in a space there that is in
+   *  `folder` if one is, else its first. Herdr leaves a login shell there once it ends. */
+  terminal(machine, title, script, folder) {
+    const on = spaces().filter((s) => s.machine === machine);
+    const space = (folder && on.find((s) => s.folder.startsWith(folder))) || on[0];
+    const argv = ["bash", "-lc", script];
+    if (space) run("tab.new", { space: space.id, name: title, argv, ...(folder ? { folder } : {}) });
+    else run("space.new", { machine: machine ?? "", tab: title, argv, ...(folder ? { folder } : {}) });
+  }
+
+  open(host) {
+    const m = this.herdr.get(host);
+    if (!m) return;
+    const folder = this.reports[host]?.andromeda?.path;
+    const on = spaces().filter((s) => s.machine === m.name);
+    const space = (folder && on.find((s) => s.folder.startsWith(folder))) || on[0];
+    if (space) run("space.select", { id: space.id });
+    else run("space.new", { machine: m.name, ...(folder ? { folder } : {}) });
+  }
+
+  /** Lists `typed` and, when Herdr lacks it, starts dotfiles-fleet add for it. */
+  submit(cx) {
+    const t = target(this.field.value());
+    if (!t) { this.formError = "Type a hostname, e.g. pevb105 or ch03wxpts01."; return cx.notify(); }
+    const host = bare(t);
+    if (this.entry(host)) { this.formError = `${short(host)} is already listed.`; return cx.notify(); }
+    const env = this.formEnvFor(host), flags = setupFlags(this.formDot, env);
+    this.list = [...(this.list || []), { host, target: t, gen: env || (hardware(host) ? GENS[0] : null) }];
+    this.save();
+    this.closeForm();
+    this.at = this.hosts().indexOf(host);
+    if (!this.herdr.has(host)) this.addToHerdr(host, cx, flags);
+    else {
+      this.probe(host, cx);
+      if (flags) this.setup(host, flags, cx);
+    }
+    cx.notify();
+  }
+
+  /** The andromeda env the Add form installs on `host`: picked, else TO4 for a hardware setup; null: none. */
+  formEnvFor(host) {
+    return this.formEnv !== undefined ? this.formEnv : hardware(host) ? GENS[0] : null;
+  }
+
+  /** Runs dotfiles-fleet `args` in a terminal tab where the fleet lives: WSL (Windows), here (Linux). */
+  fleetRun(host, title, args, cx) {
+    delete this.errors[host];
+    if (this.fleet === undefined) {
+      this.errors[host] = "No WSL machine in Herdr to run dotfiles-fleet from.";
+      cx.notify();
+      return false;
+    }
+    this.terminal(this.fleet, `${title} ${short(host)}`, `"$HOME/.scripts/dotfiles-fleet" ${args}`);
+    cx.notify();
+    return true;
+  }
+
+  /** `flags`: what to install once it is in Herdr (setupFlags). */
+  addToHerdr(host, cx, flags = "") {
+    if (this.fleetRun(host, "add", `add ${quote(this.entry(host).target)} ${flags}`, cx)) this.adding[host] = Date.now();
+  }
+
+  /** Installs what `flags` ask and the machine lacks; what it has stays as it is. */
+  setup(host, flags, cx) {
+    this.fleetRun(host, "setup", `setup ${quote(this.entry(host).target)} ${flags}`, cx);
+  }
+
+  /** Stops tracking `host`: Herdr forgets it and the fleet list drops it; the machine keeps everything. */
+  release(host, cx) {
+    const m = this.herdr.get(host);
+    this.releasing = host;
+    cx.spawn(async (cx) => {
+      if (m) {
+        const r = await hc(["machine", "rm", m.name]).catch((e) => ({ code: 1, stderr: String(e.message || e) }));
+        if (r.code !== 0) {
+          this.errors[host] = `Herdr kept it: ${(r.stderr || `exit ${r.code}`).trim().split("\n").pop()}`;
+          this.releasing = "";
+          return cx.notify();
+        }
+      }
+      // The fleet list may say user@host.domain; matched as bare() does. Best effort.
+      if (this.fleet !== undefined) {
+        const script = `f="$HOME/.scripts/dotfiles-fleet"; "$f" list | while read -r t _; do s=\${t#*@}; s=\${s%%[.:]*}; ` +
+          `[ "\${s,,}" = ${quote(host)} ] && "$f" remove "$t"; done; true`;
+        exec("bash", ["-lc", script], { on: this.fleet, timeout: TIMEOUT_MS }).catch(() => {});
+      }
+      this.list = this.list.filter((e) => e.host !== host);
+      this.save();
+      for (const map of [this.reports, this.status, this.errors, this.adding]) delete map[host];
+      this.details.delete(host);
+      this.herdr.delete(host);
+      this.releasing = "";
+      cx.notify();
+    });
+  }
+
+  setGen(host, gen) {
+    const entry = this.entry(host);
+    if (!entry || entry.gen === gen) return;
+    entry.gen = gen;
+    this.save();
+  }
+
+  startRename(host) {
+    this.naming = host;
+    this.details.add(host);
+    this.nameField.set_value(this.entry(host)?.nick || "");
+    this.nameField.focus();
+  }
+
+  /** Stops typing a nickname; `keep` saves it (empty: none). */
+  endRename(keep, refocus = true) {
+    const entry = this.entry(this.naming);
+    this.naming = "";
+    if (!entry) return;
+    if (keep) {
+      const nick = this.nameField.value().trim();
+      if (nick) entry.nick = nick;
+      else delete entry.nick;
+      this.save();
+    }
+    if (refocus) this.handle.focus();
+  }
+
+  openForm() {
+    this.form = true;
+    this.formDot = true;
+    this.formEnv = undefined;
+    this.formError = "";
+    this.field.focus();
+  }
+
+  closeForm() {
+    this.form = false;
+    this.field.set_value("");
+    this.formError = "";
+    this.handle.focus();
+  }
+
+  /** What can be done on `host`: `why` the andromeda ones can't, and the actions (buttons and keys). */
+  plan(host) {
+    const report = this.reports[host], m = this.herdr.get(host);
+    if (!report || !m || this.status[host]?.state !== "ok") return null;
+    const a = report.andromeda, d = report.dotfiles;
+    // Someone else's run uses their own checkout; only mine would break under an extract.
+    const busy = report.runs.some((r) => r.mine);
+    const changes = blockers(report);
+    // extract --force resets tracked changes; any extract under a running test breaks it.
+    const why = changes ? `Commit or stash first: ${changes}` : busy ? "A test of yours is running" : "";
+    const items = [
+      { key: "open", icon: "terminal", tip: "Open its space", enabled: true, run: () => this.open(host) },
+      { key: "dotfiles", icon: "home", enabled: !!d, attention: d?.behind > 0,
+        tip: !d ? "No dotfiles here" : d.behind ? `Update dotfiles (${d.behind} behind)` : "Update dotfiles",
+        run: () => this.terminal(m.name, "dotfiles", `"$HOME/.scripts/dotfiles" update`) },
+    ];
+    const gen = this.entry(host)?.gen?.toLowerCase();
+    const flags = setupFlags(!d, !a && gen);
+    if (flags) items.push({ key: "setup", icon: "setup", enabled: this.fleet !== undefined, run: (cx) => this.setup(host, flags, cx),
+      tip: `Set up: install ${[!d && "dotfiles (complete installer)", !a && gen && `andromeda ${gen}`].filter(Boolean).join(" and ")}` });
+    if (!a) return { why: "", items };
+    const andromeda = (key, icon, tip, title, script, extra) => ({ key, icon, tip, enabled: !why, confirm: true, ...extra,
+      run: () => this.terminal(m.name, title, `cd ${quote(a.path)} && source sourceme && ${script}`, a.path) });
+    const env = a.env && /^[\w.-]+$/.test(a.env) ? a.env : null;
+    if (env) items.push(andromeda("andromeda", "pull", `Update andromeda: pull, extract ${env}, update`, "andromeda update",
+      `git pull --rebase && python3 swcmp.py extract ${env} && python3 swcmp.py update`));
+    if (gen && gen !== a.env) {
+      const has = a.envs.includes(gen);
+      items.push(andromeda("switch", "switch", has ? `Switch andromeda to ${gen} (extract --force)` : `This andromeda has no ${gen} env`,
+        `extract ${gen}`, `python3 swcmp.py extract ${gen} --force`, { enabled: !why && has, attention: true }));
+    }
+    return { why, items };
+  }
+
+  /** The dotfiles update of every machine that can take one now (reachable, dotfiles installed). */
+  everyDotfiles() {
+    return this.hosts().map((host) => this.plan(host)?.items.find((i) => i.key === "dotfiles" && i.enabled)).filter(Boolean);
+  }
+
+  press(host, item, cx) {
+    if (!item?.enabled) return;
+    if (item.confirm) this.confirmed(`${item.key}-${host}`, cx, item.run);
+    else item.run(cx);
+  }
+
+  /** A key on the focused panel (`name`: the character typed, else the key's name); true when taken. */
+  key(name, cx) {
+    if (this.typing) {
+      if (name !== "escape") return false;
+      if (this.naming) this.endRename(false);
+      else this.closeForm();
+      return true;
+    }
+    const hosts = this.hosts(), host = hosts[this.at], plan = host && this.plan(host);
+    const item = (key) => plan?.items.find((i) => i.key === key);
+    if (name === "j" || name === "k" || name === "down" || name === "up") {
+      this.at = Math.max(0, Math.min(hosts.length - 1, this.at + (name === "j" || name === "down" ? 1 : -1)));
+      this.scroll.scroll_to_item(this.at);
+    } else if ((name === "J" || name === "K") && host) this.move(host, this.at + (name === "J" ? 1 : -1));
+    else if (name === "r") this.refresh(cx);
+    else if (name === "n") this.openForm();
+    else if (name === "D") this.everyDotfiles().forEach((i) => i.run());
+    else if (name === "m") run("leo-tabs.max");
+    else if (name === "q") run("leo-tabs.machines");
+    else if (name === "?") this.help = !this.help;
+    else if (!host) return false;
+    else if (name === "enter" || name === "o") this.open(host);
+    else if (name === "i" || name === "space" || name === "l" || name === "h") {
+      if (this.details.has(host) && name !== "l") this.details.delete(host);
+      else if (name !== "h") this.details.add(host);
+    } else if (name === "t") {
+      const gen = this.entry(host).gen;
+      this.setGen(host, GENS[(GENS.indexOf(gen) + 1) % GENS.length]);
+    } else if (name === "w" && this.reports[host]?.sanity?.url) cx.open_url(this.reports[host].sanity.url);
+    else if (name === "d") this.press(host, item("dotfiles"), cx);
+    else if (name === "a") this.press(host, item("andromeda"), cx);
+    else if (name === "s") this.press(host, item("switch"), cx);
+    else if (name === "u") this.press(host, item("setup"), cx);
+    else if (name === "e") this.startRename(host);
+    else return false;
+    return true;
+  }
+
+  render(cx) {
+    const t = theme();
+    if (!WORK) return div().size_full().p(18).text_color(t.muted).child("Machines is for the work machines.");
+    const hosts = this.hosts();
+    const focused = this.handle.is_focused();
+    this.at = Math.max(0, Math.min(this.at, hosts.length - 1));
+    const loading = this.listing || Object.values(this.status).some((s) => s.state === "loading");
+    const everyDotfiles = this.everyDotfiles();
+
+    const header = h_flex().items_center().gap(6)
+      .child(div().font_semibold().child("Machines"))
+      .when(loading, (el) => el.child(spinner(t)))
+      .child(div().flex_1())
+      .child(iconButton(t, "add", "plus", "Add a machine (n)", (cx) => { this.form ? this.closeForm() : this.openForm(); cx.notify(); },
+        { on: this.form }))
+      .child(iconButton(t, "dotfiles-all", "home", everyDotfiles.length
+        ? `Update dotfiles on ${everyDotfiles.length} machine${everyDotfiles.length > 1 ? "s" : ""} (D)` : "No machine can update dotfiles now",
+        () => everyDotfiles.forEach((i) => i.run()), { enabled: everyDotfiles.length > 0, attention: everyDotfiles.some((i) => i.attention) }))
+      .child(iconButton(t, "refresh", "refresh", "Check every machine again (r)", (cx) => this.refresh(cx)))
+      .child(maxButton(t));
+
+    const empty = !hosts.length && !this.form;
+    return v_flex().id("machines-root").size_full().bg(t.background).text_color(t.foreground).text_size(13)
+      .p(12).gap(12).rounded(10).border_1().border_color(focused ? t.input : t.border).overflow_hidden()
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (e.modifiers.control || e.modifiers.alt || e.modifiers.platform) return;
+        if (this.key(e.key_char && e.key_char.trim() ? e.key_char : e.key, cx)) { cx.stop_propagation(); cx.notify(); }
+      })
+      .child(header)
+      .when(this.help, (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(HELP.join(" · "))))
+      .when(this.form, (el) => el.child(this.addForm(t)))
+      .when(hosts.length > 0, (el) => el.child(v_flex().id("machines-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)
+        // A release anywhere else, or leaving the list, ends a drag without a move.
+        .on_mouse_up("left", (_e, cx) => { this.pressed = this.over = null; cx.notify(); })
+        .on_hover((hovered, cx) => { if (!hovered && this.pressed) { this.pressed = this.over = null; cx.notify(); } })
+        .child(v_flex().rounded(10).border(1).border_color(t.border).overflow_hidden()
+          .children(hosts.map((host, i) => this.row(t, host, i, focused && i === this.at))))))
+      .when(empty, (el) => el.child(v_flex().flex_1().items_center().justify_center().gap(6).px(12)
+        .child(div().text_size(15).font_weight(500).child(this.list ? "No machines yet" : "Loading…"))
+        .when(!!this.list, (el) => el
+          .child(div().max_w(300).text_center().whitespace_normal().text_color(t.muted)
+            .child("Add a setup or a plain machine by hostname, then keep its dotfiles and andromeda up to date from here."))
+          .child(div().pt(8).child(primaryButton(t, "empty-add", "Add machine", () => this.openForm()))))));
+  }
+
+  addForm(t) {
+    const typed = target(this.field.value());
+    const host = typed && bare(typed);
+    const hw = host ? hardware(host) : "";
+    const inHerdr = host && this.herdr.has(host);
+    const listed = new Set(this.hosts());
+    const untracked = [...this.herdr.keys()].filter((h) => !listed.has(h) && h !== host).sort();
+    const env = this.formEnvFor(host || ""), installs = this.formDot || !!env;
+    const term = WINDOWS ? "WSL terminal" : "terminal";
+    const note = this.formError
+      ? div().text_size(12).text_color(t.ansi1).whitespace_normal().child(this.formError)
+      : host && (!inHerdr || installs) && div().text_size(12).text_color(t.muted).whitespace_normal()
+        .child(!inHerdr ? `Not in Herdr yet: a ${term} runs dotfiles-fleet add (asks for the password once if the key is missing)` +
+          `${installs ? ", then installs what the machine lacks" : ""}.` : `A ${term} installs what the machine lacks; what it has stays as it is.`);
+    const choice = (label, seg) => h_flex().gap(8).items_center()
+      .child(div().flex_1().text_size(12).text_color(t.muted).child(label)).child(seg);
+    return v_flex().gap(10).p(12).rounded(10).border(1).border_color(t.input)
+      .child(div().font_semibold().child("Add machine"))
+      .child(h_flex().h(30).px(8).items_center().rounded(7).border(1).border_color(t.input).bg(t.surface)
+        .child(Input.new(this.field).w_full().text_size(13)))
+      .child(h_flex().gap(8).items_center().min_h(26)
+        .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).truncate()
+          .child(!host ? "PEVB, UBOARD3 and Sonic come from the hostname" : hw ? `${hw} setup` : "No hardware setup")))
+      .child(choice("Dotfiles, complete install (sudo)", segmented(t, "form-dot", ["Install", "Skip"], this.formDot ? "Install" : "Skip",
+        (c, cx) => { this.formDot = c === "Install"; cx.notify(); })))
+      .child(choice("Andromeda", segmented(t, "form-env", ["Skip", ...GENS], env || "Skip",
+        (c, cx) => { this.formEnv = c === "Skip" ? null : c; cx.notify(); })))
+      .when(untracked.length > 0, (el) => el.child(v_flex().gap(6)
+        .child(div().text_size(12).text_color(t.dim).child("In Herdr, not listed"))
+        .child(h_flex().flex_wrap().gap(6).children(untracked.map((h) => chip(t, `pick-${h}`, short(h), (cx) => {
+          this.field.set_value(h);
+          this.field.focus();
+          cx.notify();
+        }))))))
+      .when(!!note, (el) => el.child(note))
+      .child(h_flex().gap(6).justify_end()
+        .child(textButton(t, "form-cancel", "Cancel", (cx) => { this.closeForm(); cx.notify(); }))
+        .child(primaryButton(t, "form-add", inHerdr || !host ? "Add" : "Add to Herdr", (cx) => this.submit(cx), !!host)));
+  }
+
+  row(t, host, i, picked) {
+    const entry = this.entry(host), m = this.herdr.get(host), report = this.reports[host];
+    const status = this.status[host];
+    const offline = status?.state === "error";
+    const ok = status?.state === "ok" && !!report;
+    const hw = hardware(host, report?.asics);
+    const gen = entry.gen || (hw ? GENS[0] : null);
+    const a = report?.andromeda;
+    const open = this.details.has(host);
+    const plan = ok ? this.plan(host) : null;
+    const asking = plan?.items.find((item) => this.confirm === `${item.key}-${host}`);
+    const running = report?.runs || [];
+
+    // The second line: what it is, then the one thing worth knowing now.
+    const what = [hw || "No hardware", (hw || a) && gen].filter(Boolean).join(" · ");
+    const muted = (s) => div().flex_none().text_color(t.muted).child(s);
+    let news = null;
+    if (asking) news = div().text_color(t.ansi1).truncate().child(asking.key === "switch" ? `Switch to ${gen.toLowerCase()} wipes _obj · press again` : "Wipes _obj · press again");
+    else if (this.adding[host]) news = h_flex().gap(5).items_center().child(spinner(t)).child(muted("Adding to Herdr…"));
+    else if (!m) news = div().text_color(t.ansi1).child("Not in Herdr");
+    else if (offline) news = div().text_color(t.ansi1).truncate().child("Unreachable");
+    else if (running.length) {
+      const mine = running.some((r) => r.mine);
+      news = h_flex().gap(5).items_center().min_w(0).child(spinner(t))
+        .child(div().truncate().text_color(t.muted).child(mine ? (report.sanity?.state === "running" ? "Sanity running" : "Running") : `${running[0].user} is testing`));
+    } else if (a && gen && a.env && gen.toLowerCase() !== a.env) news = div().text_color(t.foreground).child(`on ${a.env}`);
+
+    const head = h_flex().id(`row-${host}`).px(12).py(9).gap(10).items_center().cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .on_mouse_down("left", () => { this.pressed = host; this.over = host; })
+      .on_click((_e, cx) => { this.at = i; open ? this.details.delete(host) : this.details.add(host); cx.notify(); })
+      .child(div().size(7).rounded(4).flex_none().bg(ok ? t.foreground : t.dim))
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(h_flex().gap(6).items_center().min_w(0)
+          .child(div().flex_none().font_semibold().child(short(host)))
+          .when(!!entry.nick, (el) => el.child(div().min_w(0).text_size(12).text_color(t.muted).truncate().child(entry.nick))))
+        .child(h_flex().gap(6).items_center().min_w(0).text_size(12)
+          .child(div().flex_none().text_color(t.muted).child(what))
+          .when(!!news, (el) => el.child(div().flex_none().text_color(t.dim).child("·")).child(news))))
+      .child(h_flex().gap(2).flex_none().items_center()
+        .when(!!plan, (el) => el.children(plan.items.map((item) => iconButton(t, `${item.key}-${host}`, item.icon,
+          asking === item ? "Wipes _obj: press again" : item.enabled ? item.tip : plan.why || item.tip, (cx) => this.press(host, item, cx),
+          { enabled: item.enabled, attention: item.attention, warn: asking === item }))))
+        .when(!m && !this.adding[host], (el) => el.child(iconButton(t, `readd-${host}`, "plus", "Add to Herdr again", (cx) => this.addToHerdr(host, cx))))
+        .child(iconButton(t, `more-${host}`, open ? "chevron-down" : "chevron-right", open ? "Hide details (i)" : "Details (i)", (cx) => {
+          this.at = i;
+          open ? this.details.delete(host) : this.details.add(host);
+          cx.notify();
+        }, { on: open })));
+
+    // Dragged here: a line where it would land, above when it comes from below.
+    const from = this.pressed ? this.hosts().indexOf(this.pressed) : -1;
+    const target = from >= 0 && this.over === host && from !== i;
+    return v_flex().id(`item-${host}`).when(i > 0, (el) => el.border_t(1).border_color(t.border)).when(picked, (el) => el.bg(t.selected))
+      .when(this.pressed === host && this.over !== host, (el) => el.opacity(0.5))
+      .relative()
+      .when(target, (el) => el.child(div().absolute().left(0).right(0).h(2).bg(t.accent)
+        .when(from > i, (el) => el.top(0)).when(from < i, (el) => el.bottom(0))))
+      .on_mouse_move((_e, cx) => { if (this.pressed && this.over !== host) { this.over = host; cx.notify(); } })
+      .on_mouse_up("left", (_e, cx) => {
+        const pressed = this.pressed;
+        this.pressed = this.over = null;
+        if (pressed && pressed !== host) this.move(pressed, i);
+        cx.notify();
+      })
+      .child(head)
+      .when(open, (el) => el.child(this.detail(t, host, entry, hw, gen, plan)));
+  }
+
+  detail(t, host, entry, hw, gen, plan) {
+    const report = this.reports[host], m = this.herdr.get(host), status = this.status[host];
+    const line = (label, ...content) => h_flex().gap(10).items_start()
+      .child(div().w(76).flex_none().text_size(12).text_color(t.dim).child(label))
+      .child(v_flex().flex_1().min_w(0).gap(2).children(content));
+    const text = (s, color = t.muted) => div().text_size(12).text_color(color).whitespace_normal().child(s);
+    const mono = (s, color = t.muted) => div().font_family(MONO).text_size(12).text_color(color).truncate().child(s);
+    const out = [];
+    const a = report?.andromeda;
+
+    out.push(line("Nickname", this.naming === host
+      ? h_flex().h(26).px(8).items_center().rounded(7).border(1).border_color(t.input).bg(t.surface)
+        .child(Input.new(this.nameField).w_full().text_size(12))
+      : h_flex().gap(8).items_center().min_w(0)
+        .child(div().flex_1().min_w(0).text_size(12).text_color(entry.nick ? t.foreground : t.dim).truncate().child(entry.nick || "None"))
+        .child(textButton(t, `rename-${host}`, entry.nick ? "Rename" : "Set", (cx) => { this.startRename(host); cx.notify(); }))));
+
+    // A plain machine without andromeda picks one here to Set up.
+    if (hw || a || report) out.push(h_flex().gap(10).items_center()
+      .child(div().w(76).flex_none().text_size(12).text_color(t.dim).child(hw ? "ASIC" : "Env"))
+      .child(segmented(t, `gen-${host}`, GENS, gen, (g, cx) => { this.setGen(host, g); cx.notify(); })));
+
+    if (status?.state === "error") out.push(line("Error", text(status.error, t.ansi1)));
+    if (report) {
+      if (!a) out.push(line("Andromeda", text("Not installed")));
+      else {
+        const all = groups(a.repos), work = all.filter((g) => !g.base), base = all.filter((g) => g.base);
+        const pushed = unpushed(a.repos);
+        out.push(line("Andromeda",
+          mono(a.env ? `env ${a.env}` : "nothing extracted", t.foreground),
+          ...work.map((g) => h_flex().gap(8).items_center().min_w(0)
+            .child(mono(g.branch, t.foreground)).child(div().flex_none().text_size(12).text_color(t.dim).child(g.names.join(" ")))),
+          ...(base.length ? [mono(base.map((g) => g.branch).filter((b, i, all) => all.indexOf(b) === i).join(" · "))] : []),
+          ...(pushed.length ? [text(`Not pushed: ${pushed.join(" · ")}`, t.foreground)] : []),
+          ...(plan?.why ? [text(plan.why)] : [])));
+      }
+      const changes = blockers(report), kept = onlyHere(report);
+      if (changes || kept) out.push(line("Only here",
+        ...(changes ? [text(`Uncommitted: ${changes}`, t.foreground)] : []), ...(kept ? [text(kept)] : [])));
+      const others = report.runs.filter((r) => !(r.mine && r.tool === "sanity")), sanity = report.sanity;
+      if (others.length || sanity) out.push(line("Tests",
+        ...others.map((r) => text(`${r.mine ? "" : `${r.user}: `}${r.tool}.py ${r.args}`, r.mine ? t.foreground : t.muted)),
+        ...(sanity ? [h_flex().gap(8).items_start().min_w(0)
+          .child(div().flex_1().min_w(0).whitespace_normal().text_size(12).text_color(sanity.state === "running" ? t.foreground : t.muted)
+            .child(`Sanity ${sanityLine(sanity)}`))
+          .when(!!sanity.url, (el) => el.child(textButton(t, `report-${host}`, "Report ↗", (cx) => cx.open_url(sanity.url))))] : []),
+        ...(sanity?.failed.length ? [text(`Failed: ${sanity.failed.join(", ")}`, t.ansi1)] : [])));
+      const d = report.dotfiles;
+      out.push(line("Dotfiles", text(!d ? "Not installed" : d.behind ? `${d.behind} behind` : d.behind === 0 ? "Up to date" : `On ${d.branch}, no upstream`,
+        d?.behind ? t.foreground : t.muted)));
+    }
+    out.push(line("Machine", text([host, !m ? "not in Herdr" : m.name !== host && `Herdr ${m.name}`,
+      report?.asics ? `${report.asics} ASIC${report.asics > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ")).font_family(MONO)));
+    if (this.errors[host]) out.push(line("", text(this.errors[host], t.ansi1)));
+
+    // Release: what only this machine keeps stays there; say so before the second press.
+    const asking = this.confirm === `release-${host}`;
+    const left = report ? [blockers(report) && `uncommitted ${blockers(report)}`, onlyHere(report)].filter(Boolean).join(" · ") : "";
+    out.push(h_flex().gap(10).items_center().pt(4)
+      .child(div().flex_1().min_w(0).text_size(12).whitespace_normal().text_color(asking ? t.ansi1 : t.dim)
+        .child(asking ? (left ? `Stays on the machine only: ${left}. Press again to release.` : "Press again to release.")
+          : "Release stops tracking it here; the machine is left as it is."))
+      .child(textButton(t, `release-${host}`, this.releasing === host ? "Releasing…" : asking ? "Release" : "Release…",
+        (cx) => this.confirmed(`release-${host}`, cx, () => this.release(host, cx)), { icon: "release", warn: asking, enabled: this.releasing !== host })));
+
+    return v_flex().pl(29).pr(12).pb(12).pt(2).gap(8).children(out);
+  }
+}
+
+function spinner(t) {
+  return svg(`${ICONS}/spinner.svg`).size(12).flex_none().text_color(t.muted).spin(900);
+}
+
+/** A 26px icon-only button: muted at rest, chalk on hover; `attention` puts a chalk dot on it. */
+function iconButton(t, id, icon, tip, onClick, { enabled = true, attention = false, warn = false, on = false } = {}) {
+  return h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7).relative()
+    .border(1).border_color(warn ? t.ansi1 : CLEAR)
+    .bg(on ? t.surface : CLEAR)
+    .text_color(!enabled ? t.dim : warn ? t.ansi1 : attention || on ? t.foreground : t.muted)
+    .tooltip(tip).accessibility_label(tip)
+    .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.raised).text_color(warn ? t.ansi1 : t.foreground))
+      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); }))
+    .child(svg(`${ICONS}/${icon}.svg`).size(15))
+    .when(attention && enabled, (el) => el.child(div().absolute().top(3).right(3).size(5).rounded(3).bg(t.foreground)));
+}
+
+function textButton(t, id, label, onClick, { icon = null, warn = false, enabled = true } = {}) {
+  return h_flex().id(id).h(26).px(8).gap(5).flex_none().items_center().rounded(7).text_size(12)
+    .border(1).border_color(warn ? t.ansi1 : CLEAR)
+    .text_color(!enabled ? t.dim : warn ? t.ansi1 : t.muted)
+    .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.raised).text_color(warn ? t.ansi1 : t.foreground))
+      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); }))
+    .when(!!icon, (el) => el.child(svg(`${ICONS}/${icon}.svg`).size(13)))
+    .child(label);
+}
+
+function primaryButton(t, id, label, onClick, enabled = true) {
+  return h_flex().id(id).h(28).px(12).flex_none().items_center().rounded(8).text_size(13).font_weight(500)
+    .bg(enabled ? t.accent : t.raised).text_color(enabled ? t.accent_foreground : t.dim)
+    .when(enabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.86)).on_click((_e, cx) => onClick(cx)))
+    .child(label);
+}
+
+function chip(t, id, label, onClick) {
+  return h_flex().id(id).h(24).px(8).flex_none().items_center().rounded(7).border(1).border_color(t.border)
+    .font_family(MONO).text_size(12).text_color(t.muted).cursor_pointer()
+    .hover((s) => s.bg(t.raised).text_color(t.foreground)).on_click((_e, cx) => onClick(cx))
+    .child(label);
+}
+
+/** A black 2px track with one segment per choice; the chosen one is surface with a rule border. */
+function segmented(t, id, choices, value, onPick) {
+  return h_flex().p(2).gap(2).flex_none().rounded(8).bg(t.background).border(1).border_color(t.border)
+    .children(choices.map((c) => h_flex().id(`${id}-${c}`).h(22).px(10).items_center().rounded(6).border(1)
+      .font_family(MONO).text_size(12)
+      .border_color(c === value ? t.border : CLEAR).bg(c === value ? t.surface : CLEAR)
+      .text_color(c === value ? t.foreground : t.muted)
+      .when(c !== value, (el) => el.cursor_pointer().hover((s) => s.text_color(t.foreground))
+        .on_click((_e, cx) => { cx.stop_propagation(); onPick(c, cx); }))
+      .child(c)));
+}
+
+function findNode(node, id) {
+  if (!node) return null;
+  if (node.id === id) return node;
+  for (const child of node.children || []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** The maximize button every side panel has (leo-tabs does the work). */
+function maxButton(t) {
+  const max = findNode(layout(), "chat-view")?.hidden === true;
+  return iconButton(t, "panel-max", max ? "unzoom" : "zoom", max ? "Restore (m)" : "Maximize (m)", () => run("leo-tabs.max"));
+}

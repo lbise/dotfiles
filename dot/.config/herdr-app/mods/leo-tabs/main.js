@@ -1,5 +1,5 @@
 // Clone of Herdr's built-in tabs mod (read-only, replaced on every start), plus
-// Usage, Tickets and Setups side panels after Files/Changes. It owns the side panel:
+// Usage, Tickets and Machines side panels after Files/Changes. It owns the side panel:
 // `leo-tabs.<panel>` toggles one, `leo-tabs.max` maximizes the shown one (the
 // chat hidden, the panel across the work area) or restores it; the panels'
 // own maximize buttons run the same command. The keyboard follows: a panel shown
@@ -7,11 +7,14 @@
 // or the focused terminal.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, focused } from "herdr";
+import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, focused, home } from "herdr";
 
-const PANELS = ["files", "changes", "usage", "tickets", "setups"];
+// Machines is for the work machines only (user 13lbise).
+const WORK = /[\\/]13lbise$/i.test(home());
+const MINE = ["usage", "tickets", ...(WORK ? ["machines"] : [])];
+const PANELS = ["files", "changes", ...MINE];
 // The mod in each panel that takes the keyboard; Files is Herdr's own and takes none.
-const KEYS = { changes: "review", usage: "usage", tickets: "tickets", setups: "setups" };
+const KEYS = { changes: "review", usage: "usage", tickets: "tickets", machines: "machines" };
 const SETTLE_MS = 80; // a mod shown by a layout change hears commands once drawn
 const MAX = "panel.max"; // { px }: the side panel's width before it was maximized
 
@@ -202,7 +205,7 @@ export default class Tabs extends View {
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
     const enabled = shared("workspace.panels") ?? ["files", "changes"];
-    this.syncPanel(space, panel, body, [...enabled, "usage", "tickets", "setups"]);
+    this.syncPanel(space, panel, body, [...enabled, ...MINE]);
     // Never an empty work area: the chat comes back once the maximized panel closes.
     if (panel?.hidden && find(root, "chat-view")?.hidden) this.restore(panel);
     const panelButton = (id, label, icon) => {
@@ -223,7 +226,7 @@ export default class Tabs extends View {
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Diff", "mods/changes/changes.svg")))
       .child(panelButton("usage", "Usage", "mods/usage/usage.svg"))
       .child(panelButton("tickets", "Tickets", "mods/tickets/tickets.svg"))
-      .child(panelButton("setups", "Setups", "mods/setups/setups.svg"))
+      .when(WORK, el => el.child(panelButton("machines", "Machines", "mods/machines/machines.svg")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

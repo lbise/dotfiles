@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What a HIL setup holds right now, read on the setup itself.
 
-The setups mod runs it on each Herdr machine (python3 -c), dotfiles-fleet over ssh
+The Machines mod runs it on each Herdr machine (python3 -c), dotfiles-fleet over ssh
 (python3 - [--text|--unsaved] < probe.py). Read-only, except a quiet `git fetch` of
 the dotfiles checkout so "behind" is current.
 

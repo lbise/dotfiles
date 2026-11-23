@@ -24,7 +24,7 @@
   file, `v` viewed, `s` split, `f` full file, `h`/`l` sideways, `b` Changes/Branch, `B` base (j/k,
   Enter), `c` comment on the hunk, `C` on the file, `S` submit, `a` ask, `i` commit message, `m`
   maximize, `q` close, `r` refresh, `y` copy the file's path, `o` open it in Neovim, `?` the key
-  list, Esc to leave a box or clear the selection. Usage, Tickets and Setups work the same way
+  list, Esc to leave a box or clear the selection. Usage, Tickets and Machines work the same way
   (`?` lists their keys).
 - The file header's copy button copies the repo-relative path; the Neovim button (`nvim.js`) opens
   the file (`:drop`) in a Neovim running in the focused space on the repo's machine (the focused

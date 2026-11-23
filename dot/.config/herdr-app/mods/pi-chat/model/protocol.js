@@ -94,7 +94,9 @@ const oneLine = (/** @type {string[]} */ lines) => lines.join(" ");
 // file from <start>, RS.
 // It starts over (from 0, or from the first line start in the last 2 MB) when the
 // file is not the known one, is shorter than the offset, or the offset is not at
-// a line start (the byte before it must be a newline).
+// a line start (the byte before it must be a newline), or is more than 2 MB behind:
+// the app's exec fails on output over about 6 MB, so a reader that fell far behind
+// would otherwise ask for an ever larger piece and never catch up.
 // shortcut: sessionFile is cut out of state.json with sed, so a path containing a
 // JSON escape (quote, backslash) reads as "no session file"; parse it properly
 // (jq or node on the agent's machine) if such a path ever exists.
@@ -108,7 +110,7 @@ const POLL_SCRIPT = oneLine([
   `if [ -n "$f" ] && [ -r "$f" ]; then`,
   `n=$(($(wc -c <"$f")));`,
   `o=$3;`,
-  `if [ "$f" != "$2" ] || [ "$o" -le 0 ] || [ "$o" -gt "$n" ] || [ -n "$(tail -c +"$o" "$f" | head -c 1)" ]; then`,
+  `if [ "$f" != "$2" ] || [ "$o" -le 0 ] || [ "$o" -gt "$n" ] || [ $((n - o)) -gt ${FIRST_READ} ] || [ -n "$(tail -c +"$o" "$f" | head -c 1)" ]; then`,
   `o=0;`,
   `if [ "$n" -gt ${FIRST_READ} ]; then`,
   `o=$((n - ${FIRST_READ}));`,

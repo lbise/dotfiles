@@ -2,8 +2,9 @@
 set -Eeuo pipefail
 
 HOSTS_FILE=${DOTFILES_HOSTS:-$HOME/.config/dotfiles/hosts}
-# What a setup holds; the Herdr Setups mod runs the same script.
-PROBE="$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")/../dot/.config/herdr-app/mods/setups/probe.py"
+REPO=$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+# What a setup holds; the Herdr Machines mod runs the same script.
+PROBE="$REPO/dot/.config/herdr-app/mods/machines/probe.py"
 # Hosts file lines are "HOST [# COMMENT]"; lines starting with # are comments.
 # Sets host and note to the trimmed parts of the current line.
 PARSE_LINE='{
@@ -19,7 +20,8 @@ error() {
 usage() {
     cat <<'EOF'
 Usage: dotfiles-fleet [sync|apps|update|system]
-       dotfiles-fleet add HOST [COMMENT] [--label LABEL]
+       dotfiles-fleet add HOST [COMMENT] [--label LABEL] [--dotfiles] [--andromeda GEN]
+       dotfiles-fleet setup HOST [--dotfiles] [--andromeda GEN]
        dotfiles-fleet remove HOST
        dotfiles-fleet release HOST [--force]
        dotfiles-fleet list
@@ -34,6 +36,11 @@ lists HOST with COMMENT (adding again replaces the comment). On WSL with the Win
 Herdr as N-LABEL, N being the next free ordering number. LABEL defaults to the
 remote hostname without the ch03wx prefix. remove unlists HOST. list prints the
 listed hosts and their comments.
+
+setup (or add with the options) installs, over ssh with your agent forwarded,
+what HOST lacks: --dotfiles clones this repo to ~/gitrepo and runs the complete
+installer (dotfiles bootstrap, sudo included); --andromeda GEN (to4, to5)
+clones andromeda to ~/andromeda and extracts GEN. What exists is left as it is.
 
 check shows what each host holds: andromeda env and branches, runs in progress,
 the latest sanity run, dotfiles state, and work only that host has. release hands
@@ -109,6 +116,49 @@ add_to_herdr() {
     fi
 }
 
+# Runs on the machine (setup_host sends it): installs what is asked and missing, never
+# touches what exists. A failed step is retried by running setup again.
+remote_setup() {
+    local url=$1 dir=~/gitrepo/$2 dotfiles=$3 gen=$4 failed=0
+    export GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new"
+    if [[ $dotfiles == 1 ]]; then
+        if [[ -x ~/.scripts/dotfiles ]]; then
+            echo ">> Dotfiles already installed"
+        else
+            echo ">> Installing dotfiles in $dir"
+            { [[ -d $dir/.git ]] || git clone "$url" "$dir"; } && "$dir/scripts/dotfiles" bootstrap || failed=1
+        fi
+    fi
+    if [[ -n $gen ]]; then
+        if [[ -f ~/andromeda/component/extracted_components.txt ]]; then
+            echo ">> Andromeda already installed"
+        elif [[ -e ~/andromeda && ! -d ~/andromeda/.git ]]; then
+            echo "~/andromeda exists but is not a git checkout; andromeda not installed" >&2
+            failed=1
+        else
+            echo ">> Installing andromeda ($gen)"
+            # shortcut: work andromeda remote hardcoded; pass it in if another one appears.
+            { [[ -d ~/andromeda/.git ]] || git clone git@ch03git.phonak.com:andromeda/top.git ~/andromeda; } &&
+                (cd ~/andromeda && source sourceme && python3 swcmp.py extract "$gen") || failed=1
+        fi
+    fi
+    (( ! failed )) && echo ">> Setup done"
+    return "$failed"
+}
+
+# setup_host HOST DOTFILES(0|1) GEN: runs remote_setup on HOST with a TTY (sudo, prompts).
+setup_host() {
+    local host=$1 dotfiles=$2 gen=$3 url flags=""
+    [[ $dotfiles == 1 || -n $gen ]] || return 0
+    [[ $dotfiles == 1 ]] && flags=" --dotfiles"
+    flags+=${gen:+ --andromeda $gen}
+    url=$(git -C "$REPO" remote get-url origin)
+    # -A: the clones use this machine's key, so the new machine needs none for git.
+    ssh -A -t "$host" "bash -c $(printf %q "$(declare -f remote_setup); remote_setup \"\$@\"") setup" \
+        "$(printf '%q ' "$url" "$(basename "$REPO")" "$dotfiles" "$gen")" ||
+        error "setup of $host failed; fix it and run: dotfiles-fleet setup $host$flags"
+}
+
 add_host() {
     local host=$1 comment=$2 label=$3 remote_name entry=$1
     validate_host "$host"
@@ -123,7 +173,7 @@ add_host() {
     fi
     echo "Key login to $host works."
 
-    if ! remote_name=$(ssh "$host" 'hostname; test -x ~/.scripts/dotfiles'); then
+    if ! remote_name=$(ssh "$host" 'hostname; test -x ~/.scripts/dotfiles') && [[ $4 != 1 ]]; then
         echo "warning: ~/.scripts/dotfiles is missing on $host; the fleet pulls an old checkout first, but a machine without the repo needs the installer" >&2
     fi
     remote_name=${remote_name%%.*}
@@ -141,6 +191,7 @@ add_host() {
     fi
 
     add_to_herdr "$host" "${remote_name,,}" "$label"
+    setup_host "$host" "$4" "$5"
 }
 
 remove_host() {
@@ -197,21 +248,30 @@ main() {
     local host failed=()
 
     case "$action" in
-        add)
+        add|setup)
             shift
-            local args=() label=""
+            local args=() label="" dotfiles=0 gen=""
             while (( $# )); do
-                if [[ "$1" == --label ]]; then
-                    [[ $# -ge 2 ]] || error "--label requires a LABEL"
-                    label=$2
-                    shift 2
-                else
-                    args+=("$1")
-                    shift
-                fi
+                case "$1" in
+                    --label|--andromeda)
+                        [[ $# -ge 2 ]] || error "$1 requires a value"
+                        [[ $1 == --label ]] && label=$2 || gen=$2
+                        shift 2
+                        ;;
+                    --dotfiles) dotfiles=1; shift ;;
+                    *) args+=("$1"); shift ;;
+                esac
             done
-            [[ ${#args[@]} -eq 1 || ${#args[@]} -eq 2 ]] || error "usage: dotfiles-fleet add HOST [COMMENT] [--label LABEL]"
-            add_host "${args[0]}" "${args[1]:-}" "$label"
+            [[ -z "$gen" || "$gen" =~ ^to[0-9]+$ ]] || error "--andromeda takes an env such as to4 or to5"
+            if [[ $action == setup ]]; then
+                [[ ${#args[@]} -eq 1 && -z "$label" ]] || error "usage: dotfiles-fleet setup HOST [--dotfiles] [--andromeda GEN]"
+                validate_host "${args[0]}"
+                setup_host "${args[0]}" "$dotfiles" "$gen"
+                return 0
+            fi
+            [[ ${#args[@]} -eq 1 || ${#args[@]} -eq 2 ]] ||
+                error "usage: dotfiles-fleet add HOST [COMMENT] [--label LABEL] [--dotfiles] [--andromeda GEN]"
+            add_host "${args[0]}" "${args[1]:-}" "$label" "$dotfiles" "$gen"
             return 0
             ;;
         remove)

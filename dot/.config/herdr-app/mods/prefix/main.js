@@ -2,7 +2,7 @@
 // Adapted from herdrdev/herdr-layout-examples/tmux-prefix.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, closeOverlay, focused, hc, nextCommand, props, run, theme } from "herdr";
+import { agents, closeOverlay, focused, hc, home, nextCommand, props, run, theme } from "herdr";
 
 // [key, label, command, args, repeatable]. Uppercase means with Shift.
 const REPEAT_MS = 500;
@@ -18,7 +18,8 @@ const BINDINGS = [
   ["d", "Diff panel", "leo-tabs.changes"],
   ["u", "Usage panel", "leo-tabs.usage"],
   ["t", "Tickets panel", "leo-tabs.tickets"],
-  ["S", "Setups panel", "leo-tabs.setups"],
+  // Machines is for the work machines only (user 13lbise).
+  ...(/[\\/]13lbise$/i.test(home()) ? [["S", "Machines panel", "leo-tabs.machines"]] : []),
   ["n", "Next tab", "tab.next"],
   ["p", "Toggle sidebar", "layout.toggle", { id: "sidebar" }],
   ["w", "Go to space, tab or agent", "mod.open", { name: "picker" }],

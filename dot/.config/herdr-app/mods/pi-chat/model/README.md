@@ -127,7 +127,7 @@ A turn starts at a user message and runs to the next one.
   turn while it is live.
 - The whole active branch is shown. A compaction does not hide what came before it:
   it leaves a `compaction` note.
-- A first read takes the last 2 MB of the session file (`chat.truncated` is then true):
+- A first read, or a read more than 2 MB behind, takes the last 2 MB of the session file (`chat.truncated` is then true):
   the list can start mid-conversation, with a first turn whose `user` is `null`.
 - An image is a reference: `entryId` is the session entry's `id`, `index` its place in
   that message's `content`. The data stays in the session file.

@@ -1,12 +1,30 @@
-// node mods/setups/model.test.mjs
+// node mods/machines/model.test.mjs
 import assert from "node:assert/strict";
-import { ago, blockers, family, groups, onlyHere, sanityLine, short, unpushed } from "./model.js";
+import { ago, bare, blockers, family, groups, hardware, onlyHere, sanityLine, short, target, unpushed } from "./model.js";
 
 assert.equal(short("ch03wxuboard310"), "uboard310");
 assert.equal(family("ch03wxuboard310"), "UBOARD3");
 assert.equal(family("ch03wxpevb12"), "PEVB");
 assert.equal(family("ch03wxfpga01"), "FPGA");
 assert.equal(family("ch03cwa69s5tb4"), "");
+
+assert.equal(hardware("ch03wxpevb105"), "PEVB");
+assert.equal(hardware("ch03wxuboard310"), "UBOARD3");
+assert.equal(hardware("ch03wxsonic02"), "Sonic");
+assert.equal(hardware("ch03wxpts01"), "");
+assert.equal(hardware("ch03wxpts01", null), "");
+// A harness config on an unknown name still makes it a setup.
+assert.equal(hardware("ch03wxfpga01", 2), "FPGA");
+assert.equal(hardware("labbox", 0), "Setup");
+
+assert.equal(target(" pevb105 "), "ch03wxpevb105");
+assert.equal(target("ch03wxpts01"), "ch03wxpts01");
+assert.equal(target("leo@ch03wxpevb12.corp.ads"), "leo@ch03wxpevb12.corp.ads");
+assert.equal(target(""), null);
+assert.equal(target("-oProxyCommand=x"), null);
+assert.equal(target("a b"), null);
+assert.equal(bare("leo@CH03WXPEVB12.corp.ads:22"), "ch03wxpevb12");
+assert.equal(bare("ch03wxuboard301"), "ch03wxuboard301");
 
 const repo = (name, branch, more = {}) => ({ name, branch, src: true, upstream: true, ahead: 0, changed: 0, untracked: 0, stashes: 0, local: 0, ...more });
 const repos = [

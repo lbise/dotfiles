@@ -1,10 +1,34 @@
-// What the setups board shows of a probe report (probe.py). No Herdr calls: tested in model.test.mjs.
+// What the Machines panel shows of a probe report (probe.py). No Herdr calls: tested in model.test.mjs.
 
 // Branches every component sits on when nothing is being worked on.
 const BASE = /^(master|main|to\d+\/master|rel\/.+)$/;
 
 /** "ch03wxuboard310" → "uboard310". */
 export const short = (host) => host.replace(/^ch03wx/, "");
+
+/** The ASIC generations a setup can be built on; a machine's andromeda env is the same name in lower case. */
+export const GENS = ["TO4", "TO5"];
+
+// The hardware a work host is wired to, from its name: ch03wx<prefix><number>.
+const HARDWARE = [["pevb", "PEVB"], ["uboard3", "UBOARD3"], ["sonic", "Sonic"]];
+
+/** The hardware setup on `host`: from its name, else from a harness config the probe found
+ *  (`asics` not null), else "" (a plain machine such as ch03wxpts01). */
+export function hardware(host, asics = null) {
+  const hit = HARDWARE.find(([prefix]) => new RegExp(`^ch03wx${prefix}\\d+$`).test(host));
+  return hit ? hit[1] : asics !== null && asics !== undefined ? family(host) || "Setup" : "";
+}
+
+/** What was typed in Add, as an ssh target: "pevb105" → "ch03wxpevb105"; null when it can't be one. */
+export function target(typed) {
+  const s = typed.trim();
+  if (!/^[\w][\w.@:-]*$/.test(s)) return null;
+  // shortcut: a bare letters+digits name is taken as a work host; type the full name for anything else.
+  return /^[a-z]+\d+$/i.test(s) && !/^ch03/i.test(s) ? `ch03wx${s.toLowerCase()}` : s;
+}
+
+/** The hostname an ssh target reaches, as Herdr reports it: "leo@CH03WXPEVB12.corp.ads:22" → "ch03wxpevb12". */
+export const bare = (target) => target.replace(/^.*@/, "").replace(/[.:].*$/, "").toLowerCase();
 
 /** The setup type from the hostname's last two digits: "ch03wxuboard310" → "UBOARD3"; "" when it does not fit. */
 export function family(host) {

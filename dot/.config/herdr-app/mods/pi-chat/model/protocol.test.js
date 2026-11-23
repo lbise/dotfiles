@@ -212,6 +212,27 @@ test("a first read of a large file takes the last 2 MB from a line start", (t) =
   assert.equal(m.cursor.truncated, true);
 });
 
+test("a reader more than 2 MB behind starts over from the last 2 MB", (t) => {
+  // The app's exec fails on output over about 6 MB, so an unbounded catch-up read
+  // would fail forever while the file grows.
+  const m = machine(t);
+  m.state({});
+  const line = (i) => `{"id":"e${i}","t":"${"x".repeat(1000)}"}`;
+  writeFileSync(m.session, line(0) + "\n");
+  m.poll();
+  const all = [];
+  for (let i = 1; i < 3000; i++) all.push(line(i)); // about 3 MB
+  appendFileSync(m.session, all.join("\n") + "\n");
+  const size = readFileSync(m.session).length;
+
+  const read = m.poll();
+  assert.equal(read.reset, true);
+  assert.equal(m.cursor.truncated, true);
+  assert.equal(m.cursor.offset, size);
+  assert.ok(read.poll.chunk.length <= 2097152);
+  assert.deepEqual(read.lines, all.slice(-read.lines.length));
+});
+
 test("an inbox command is written whole and renamed into place", (t) => {
   const m = machine(t);
   const command = { type: "prompt", text: 'héllo "wörld" 日本語 😀\n$HOME `x`', images: ["/abs/path.png"] };

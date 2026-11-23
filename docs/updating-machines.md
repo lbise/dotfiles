@@ -121,8 +121,27 @@ dotfiles-fleet release user@workstation
 It stops and lists any uncommitted or untracked files, stashes and local-only
 commits in andromeda and dotfiles. `--force` releases anyway. Releasing unlists
 the host and, on WSL, removes it from Herdr. Both commands run
-`dot/.config/herdr-app/mods/setups/probe.py` on the host, the same probe the
-Herdr Setups panel uses.
+`dot/.config/herdr-app/mods/machines/probe.py` on the host, the same probe the
+Herdr Machines panel uses.
+
+To install what a new machine lacks, add `--dotfiles` (clone this repository to
+`~/gitrepo` and run `dotfiles bootstrap`, sudo included) and/or `--andromeda
+GEN` (clone andromeda to `~/andromeda` and extract GEN, e.g. `to5`):
+
+```bash
+dotfiles-fleet add user@workstation --dotfiles --andromeda to5
+dotfiles-fleet setup user@workstation --dotfiles   # later, on a listed host
+```
+
+It runs over `ssh -A -t`: the clones use your forwarded agent, so the machine
+needs no git key of its own, and sudo can prompt. What the machine already has
+is left as it is, so a failed setup is retried by running `setup` again.
+
+At work, the Herdr Machines panel drives the same commands: its Add form asks
+whether to install dotfiles and which andromeda env, then opens a WSL terminal
+running `dotfiles-fleet add` (or `setup` for a host Herdr already has). A listed
+machine lacking either gets a Set up button. Release removes the machine from
+Herdr and from the host list, leaving the machine untouched.
 
 Other supported fleet commands are `sync`, `apps`, and `system`. The `system`
 command requests a TTY because sudo may prompt. Set `DOTFILES_HOSTS` to use a

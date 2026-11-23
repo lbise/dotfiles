@@ -201,10 +201,10 @@
                       }
                     },
                     {
-                      "id": "setups",
+                      "id": "machines",
                       "type": "block",
                       "content": {
-                        "mod": "setups"
+                        "mod": "machines"
                       }
                     }
                   ]
