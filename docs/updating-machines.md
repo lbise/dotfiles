@@ -126,7 +126,8 @@ Herdr Machines panel uses.
 
 To install what a new machine lacks, add `--dotfiles` (clone this repository to
 `~/gitrepo` and run `dotfiles bootstrap`, sudo included) and/or `--andromeda
-GEN` (clone andromeda to `~/andromeda` and extract GEN, e.g. `to5`):
+GEN` (clone andromeda to `~/andromeda`, log in to Vault with `c login`, which may
+prompt for your password, and extract GEN, e.g. `to5`):
 
 ```bash
 dotfiles-fleet add user@workstation --dotfiles --andromeda to5

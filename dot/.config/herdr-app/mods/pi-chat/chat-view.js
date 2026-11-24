@@ -6,7 +6,7 @@ import { div } from "gpui-kit";
 import { Popup, h_flex, v_flex } from "gpui-base";
 import { exec, nextCommand, setShared, settings, shared, theme } from "herdr";
 import { chatSettings } from "./model/settings.js";
-import { childTask } from "./model/chat.js";
+import { childTask, sentTurn } from "./model/chat.js";
 import { promptWith } from "./model/attach.js";
 import { isChildSession } from "./model/protocol.js";
 import { AskCard } from "./ask.js";
@@ -161,7 +161,7 @@ export class ChatView {
     if (chat.file) return; // a subagent's: nothing to answer, nothing sent there
     if (this.shown && feedFor(this.shown) === feed) this.draft.follow(this.shown);
     if (this.sent) {
-      const turn = chat.turns.find((entry) => entry.user && entry.user.text === this.sent.text && (entry.startedAt || 0) > this.sent.after);
+      const turn = sentTurn(chat, this.sent);
       if (turn) {
         this.timeline.rename(SENT_KEY, `${turn.key}:user`);
         if (this.sent.images.length) this.pictures.set(turn.key, this.sent.images);

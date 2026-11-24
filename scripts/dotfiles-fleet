@@ -138,8 +138,10 @@ remote_setup() {
         else
             echo ">> Installing andromeda ($gen)"
             # shortcut: work andromeda remote hardcoded; pass it in if another one appears.
+            # login (`c login`): extract reads the package registry token from Vault.
             { [[ -d ~/andromeda/.git ]] || git clone git@ch03git.phonak.com:andromeda/top.git ~/andromeda; } &&
-                (cd ~/andromeda && source sourceme && python3 swcmp.py extract "$gen") || failed=1
+                (cd ~/andromeda && source sourceme && python3 swcmp.py login &&
+                    python3 swcmp.py extract "$gen") || failed=1
         fi
     fi
     (( ! failed )) && echo ">> Setup done"
@@ -187,7 +189,6 @@ add_host() {
         echo "Updated the comment of $host in $HOSTS_FILE"
     else
         echo "$host is already listed in $HOSTS_FILE"
-        echo "Added $host to $HOSTS_FILE"
     fi
 
     add_to_herdr "$host" "${remote_name,,}" "$label"

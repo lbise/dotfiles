@@ -40,6 +40,18 @@ export function childTask(chat) {
 }
 
 /**
+ * The turn that holds a message sent from here, once the conversation has it; else null.
+ * Pi expands a slash message (`/skill:name …`, a prompt template), so the conversation
+ * holds other text: it is then the first message after `after`.
+ * @param {Chat} chat
+ * @param {{ text: string, after: number }} sent `after`: when the last turn before it started.
+ */
+export function sentTurn(chat, sent) {
+  const slash = sent.text.trimStart().startsWith("/");
+  return chat.turns.find((turn) => turn.user && (turn.startedAt || 0) > sent.after && (slash || turn.user.text === sent.text)) || null;
+}
+
+/**
  * The argv of this chat's next poll.
  * @param {Chat} chat
  * @param {string} terminalId

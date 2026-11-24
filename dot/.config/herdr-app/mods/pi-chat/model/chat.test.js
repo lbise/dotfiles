@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chatPollArgv, chatReceive, childTask, createChat } from "./chat.js";
+import { chatPollArgv, chatReceive, childTask, createChat, sentTurn } from "./chat.js";
 import { call, session, text } from "./fixture.js";
 
 const RS = "\x1e";
@@ -131,4 +131,18 @@ test("a subagent's chat reads its own file and is live while Pi lists it as runn
   const before = chat.transcript;
   chatReceive(chat, stdout(state({}), "/s/one.jsonl", other.lines));
   assert.equal(chat.transcript, before);
+});
+
+test("a sent message finds its turn, a skill's or a prompt template's too", () => {
+  const chat = createChat();
+  const s = session();
+  s.user("before");
+  const after = Date.parse("2026-01-01T10:00:01.000Z");
+  const plain = s.user("hello");
+  const skill = s.user('<skill name="tdd" location="/x/SKILL.md">\nbody\n</skill>\n\nfix it');
+  chatReceive(chat, stdout(state({}), "/s/one.jsonl", s.lines));
+  assert.equal(sentTurn(chat, { text: "hello", after }).key, plain);
+  assert.equal(sentTurn(chat, { text: "nope", after }), null);
+  assert.equal(sentTurn(chat, { text: "/skill:tdd fix it", after: Date.parse("2026-01-01T10:00:02.000Z") }).key, skill);
+  assert.equal(sentTurn(chat, { text: "/skill:tdd fix it", after: Date.parse("2026-01-01T10:00:03.000Z") }), null);
 });
