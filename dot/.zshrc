@@ -120,8 +120,8 @@ export FZF_DEFAULT_OPTS="-i --style full --height 40%"
 #   prefix + Shift-s SSH machine picker
 if [[ -z "${TMUX:-}" ]]; then
     # tmux session picker: Ctrl-Space
-    bindkey -M emacs -s '^@' "^utmux-sessionizer\n"
-    bindkey -M viins -s '^@' "^utmux-sessionizer\n"
+    # bindkey -M emacs -s '^@' "^utmux-sessionizer\n"
+    # bindkey -M viins -s '^@' "^utmux-sessionizer\n"
 
     # SSH machine picker: Ctrl-X then s
     # Avoid Ctrl-S because terminal flow control can intercept it.
