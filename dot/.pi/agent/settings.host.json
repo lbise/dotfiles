@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.5.2",
+  "lastChangelogVersion": "1.6.0",
   "defaultProvider": "github-copilot",
   "defaultModel": "gpt-5.6-luna",
   "defaultThinkingLevel": "high",
@@ -9,12 +9,7 @@
   ],
   "enabledModels": [
     "github-copilot/claude-opus-5.5",
-    "github-copilot/gpt-6-luna",
-    "anthropic/claude-opus-5-5",
-    "azure-foundry/claude-opus-5-5",
-    "github-copilot/gpt-6.1-sol",
-    "azure-foundry/claude-fable-5-2",
-    "azure-foundry/gpt-6.1-sol"
+    "anthropic/claude-opus-5-5"
   ],
   "delegate": {
     "extensions": [
