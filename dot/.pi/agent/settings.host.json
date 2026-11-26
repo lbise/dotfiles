@@ -9,7 +9,8 @@
   ],
   "enabledModels": [
     "github-copilot/claude-opus-5.5",
-    "anthropic/claude-opus-5-5"
+    "anthropic/claude-opus-5-5",
+    "github-copilot/gpt-6-luna"
   ],
   "delegate": {
     "extensions": [
