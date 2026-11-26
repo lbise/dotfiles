@@ -5,6 +5,10 @@ The Machines mod runs it on each Herdr machine (python3 -c), dotfiles-fleet over
 (python3 - [--text|--unsaved] < probe.py). Read-only, except a quiet `git fetch` of
 the dotfiles checkout so "behind" is current.
 
+`andromeda` lists every ~/andromeda* folder with .git and sourceme (~/andromeda first), each with
+its runs (process cwd inside it) and latest sanity run. `journal` is the end of
+~/.local/state/andromeda-journal.jsonl (written by the zsh hook and the Pi extension).
+
   (no option)  JSON for the mod
   --text       a few lines for people (dotfiles-fleet check)
   --unsaved    what would be left behind, one line each; exit 1 if anything (dotfiles-fleet release)
@@ -18,11 +22,13 @@ import socket
 import subprocess
 import sys
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HOME = Path.home()
 ANDROMEDA = HOME / "andromeda"
+JOURNAL = HOME / ".local/state/andromeda-journal.jsonl"
 SANITY_URL = "https://ch03rdteam.phonak.com/shannon_sanity/{run}-{host}/index.html"
 
 
@@ -71,23 +77,36 @@ def read(path):
         return ""
 
 
-def andromeda():
-    if not (ANDROMEDA / ".git").exists():
-        return None
-    extracted = read(ANDROMEDA / "component/extracted_components.txt")
+def inside(cwd, root):
+    return cwd is not None and (cwd == root or cwd.startswith(root + "/"))
+
+
+def andromeda(root, host, runs):
+    """One andromeda folder: env, checkouts, the runs started in it and its latest sanity run."""
+    extracted = read(root / "component/extracted_components.txt")
     env = re.search(r"^SW_ENV\s*=\s*(\S+)", extracted, re.M)
     src = set(re.findall(r"^(\S+)\s*\[type=src\b", extracted, re.M))
     # Every checkout counts for unsaved work, binary components with an old clone too.
-    names = sorted(p.parent.name for p in ANDROMEDA.glob("*/.git"))
+    names = sorted(p.parent.name for p in root.glob("*/.git"))
     with ThreadPoolExecutor(8) as pool:
-        repos = list(pool.map(lambda n: repo(ANDROMEDA / n, n, n in src), names))
-    envs = sorted(p.name for p in (ANDROMEDA / "infrastructure/env").glob("to*") if re.fullmatch(r"to\d+", p.name))
+        repos = list(pool.map(lambda n: repo(root / n, n, n in src), names))
+    envs = sorted(p.name for p in (root / "infrastructure/env").glob("to*") if re.fullmatch(r"to\d+", p.name))
+    real = os.path.realpath(root)
+    runs = [r for r in runs if inside(r["cwd"], real)]
     return {
-        "path": str(ANDROMEDA),
+        "name": root.name,
+        "path": str(root),
         "env": env.group(1) if env else None,
         "envs": envs,
-        "repos": [repo(ANDROMEDA, "top")] + repos,
+        "repos": [repo(root, "top")] + repos,
+        "runs": runs,
+        "sanity": sanity(root, host, runs),
     }
+
+
+def folders():
+    """~/andromeda, then ~/andromeda-2 and the like."""
+    return sorted(p for p in HOME.glob("andromeda*") if (p / ".git").exists() and (p / "sourceme").is_file())
 
 
 def asics(host):
@@ -118,15 +137,19 @@ def running():
         except KeyError:
             user = str(uid)
         args = argv[next(i for i, a in enumerate(argv) if Path(a).stem == tool) + 1:]
-        found.append({"tool": tool, "args": " ".join(a for a in args if a), "user": user, "mine": uid == os.getuid()})
+        try:
+            cwd = os.readlink(proc / "cwd")  # Other users' runs: not readable.
+        except OSError:
+            cwd = None
+        found.append({"tool": tool, "args": " ".join(a for a in args if a), "user": user, "mine": uid == os.getuid(), "cwd": cwd})
     # A sanity run starts build.py for each step: its own builds are not news.
     sanity = {r["user"] for r in found if r["tool"] == "sanity"}
     return [r for r in found if r["tool"] == "sanity" or r["user"] not in sanity]
 
 
-def sanity(host, runs):
-    """The latest sanity run here: its steps from progress.txt."""
-    root = ANDROMEDA / "sanity"
+def sanity(root, host, runs):
+    """The latest sanity run in andromeda folder `root`: its steps from progress.txt. `runs`: those in `root`."""
+    root = root / "sanity"
     dirs = sorted(p for p in root.glob("[0-9]*_*") if p.is_dir()) if root.is_dir() else []
     if not dirs:
         return None
@@ -168,6 +191,25 @@ def dotfiles():
     return repo(Path(os.path.realpath(scripts)).parent, "dotfiles", fetch=True)
 
 
+def journal():
+    """The journal's last entries, oldest first; lines that aren't a JSON object are skipped."""
+    # shortcut: last N lines, not a cursor; switch to a cursor if entries get lost between probes.
+    try:
+        with open(JOURNAL, errors="replace") as f:
+            tail = deque(f, 200)
+    except OSError:
+        return []
+    out = []
+    for line in tail:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            out.append(entry)
+    return out
+
+
 def probe():
     host = socket.gethostname().split(".")[0]
     runs = running()
@@ -175,18 +217,19 @@ def probe():
         "host": host,
         "home": str(HOME),
         "asics": asics(host),
-        "andromeda": andromeda(),
+        "andromeda": [andromeda(root, host, runs) for root in folders()],
         "dotfiles": dotfiles(),
         "runs": runs,
-        "sanity": sanity(host, runs),
+        "journal": journal(),
     }
 
 
 def unsaved(report):
-    """Work that only this machine has, one line per checkout."""
+    """Work that only this machine has, one line per checkout ("andromeda-2/rom: ..." with several folders)."""
     out = []
-    repos = (report["andromeda"] or {}).get("repos", []) + ([report["dotfiles"]] if report["dotfiles"] else [])
-    for r in repos:
+    many = len(report["andromeda"]) > 1
+    repos = [dict(r, name=f"{a['name']}/{r['name']}" if many else r["name"]) for a in report["andromeda"] for r in a["repos"]]
+    for r in repos + ([report["dotfiles"]] if report["dotfiles"] else []):
         parts = []
         if r["changed"]:
             parts.append(f"{r['changed']} uncommitted")
@@ -202,19 +245,22 @@ def unsaved(report):
 
 
 def text(report):
-    a, d, s = report["andromeda"], report["dotfiles"], report["sanity"]
+    folders, d = report["andromeda"], report["dotfiles"]
     head = report["host"] + (f"  {report['asics']} ASIC" if report["asics"] else "")
-    out = [head + (f"  env {a['env']}" if a else "  no ~/andromeda")]
-    if a:
+    out = [head + ("" if folders else "  no ~/andromeda")]
+    for a in folders:
         work = [f"{r['name']} {r['branch']}" for r in a["repos"] if r["src"]]
-        out.append("  andromeda  " + ", ".join(work))
+        out.append(f"  {a['name']:<10} env {a['env']}: " + ", ".join(work))
     if d:
         out.append("  dotfiles   " + (f"{d['behind']} behind" if d["behind"] else "up to date"))
     for r in report["runs"]:
         out.append(f"  running    {r['tool']} {r['args']}" + ("" if r["mine"] else f" ({r['user']})"))
-    if s and s["state"] != "running":
-        failed = f", failed: {', '.join(s['failed'])}" if s["failed"] else ""
-        out.append(f"  sanity     {s['name']} {s['state']} {time.strftime('%Y-%m-%d %H:%M', time.localtime(s['at']))}{failed}")
+    for a in folders:
+        s = a["sanity"]
+        if s and s["state"] != "running":
+            failed = f", failed: {', '.join(s['failed'])}" if s["failed"] else ""
+            where = f" in {a['name']}" if len(folders) > 1 else ""
+            out.append(f"  sanity     {s['name']}{where} {s['state']} {time.strftime('%Y-%m-%d %H:%M', time.localtime(s['at']))}{failed}")
     out += ["  unsaved    " + line for line in unsaved(report)]
     return "\n".join(out)
 

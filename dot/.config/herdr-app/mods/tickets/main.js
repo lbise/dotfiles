@@ -6,20 +6,33 @@
 // provider's form lists can be changed: lists in dropdowns (filtered by typing when
 // long), the rest in place. Redmine tickets also have attachments (opened in the
 // browser, saved to ~/Downloads on the source's machine, added by path or by dropping
-// files), relations and watchers. The tickets show as a list or as a board with a
+// files), relations and watchers, and a Work section (work.js): the andromeda folders they were worked on
+// (bound by hand there too), their Pi sessions (a click reopens one in a tab on its machine), their tests
+// (journal runs, sanity, buildbot) and PRs (gitea.py on the source's machine, read once per ticket until
+// Refresh). Start work there picks a machine (Machines' shared list), an andromeda folder on it (the ticket's,
+// else a free one), env and branch, then runs pull, `c e <env> --force` and the checkout in a terminal tab
+// there and opens Pi (only Pi when rom is already on the ticket's branch); it binds the folder and sets the
+// ticket In Progress. The tickets show as a list or as a board with a
 // column per status they are in ("tickets.view"); dragging a card to another column
-// changes its status when the tracker's workflow allows it. Unsent comments and descriptions survive switching
-// tickets and closing the app ("tickets.drafts"). A side panel (layouts/leo.json's
+// changes its status when the tracker's workflow allows it. Close resolved (Redmine only) sets
+// every Resolved ticket of mine to Closed, the weekly clean-up, once the shipped confirm dialog
+// listing them is confirmed. Unsent comments and descriptions survive switching
+// tickets and closing the app ("tickets.drafts"). The ticket reads as a document: a fixed header (status, Start work),
+// then its text, work and activity; its fields sit in a rail beside them from RAIL wide, else fold into one line. A side panel (layouts/leo.json's
 // `tickets` block), opened from the Tickets button in the tab bar or
 // leo-tabs.tickets, maximized with leo-tabs.max (mods/leo-tabs). Below WIDE it is
 // the list, or the picked ticket with a way back; the board needs the room. Keyboard: see HELP.
+// props.view "cards" (layouts/leo-tickets.json's sidebar) draws cards.js instead: the tickets being worked
+// on (work.js), with the Redmine list read by this same code.
 // shortcut: the status chips, attachments, relations and watchers are mouse only, and the
 // ticket's text scrolls with the wheel only; give them keys if they get used often.
 
 import { View, div, image, svg } from "gpui-kit";
 import { Input, InputState, Popup, ScrollHandle, Textarea, TextareaState, TextView, h_flex, v_flex } from "gpui-base";
-import { appHome, checking, exec, layout, machines, nextCommand, notify, readTextFile, run as runCommand, setShared, settings, shared, theme, writeTextFile } from "herdr";
-import { PROVIDERS, RELATIONS, ago, columns, dropped, inlineImages, parseSources, size, valueOf } from "./providers.js";
+import { appHome, checking, exec, layout, machines, nextCommand, notify, openOverlay, props, readTextFile, run as runCommand, setShared, settings, shared, spaces, theme, writeTextFile } from "herdr";
+import { CardsView, OPEN, TICK_MS } from "./cards.js";
+import { PROVIDERS, RELATIONS, ago, columns, dropped, inlineImages, parseSources, shortLinks, size, valueOf } from "./providers.js";
+import { bind, branchName, inside, keyOf, known, merge, model, onTicket, prRepos, refusal, resume, shortCmd, startScript, suggest, tests, ticketOf } from "./work.js";
 
 const mono = () => settings().font_family || "JetBrains Mono";
 const lit = (off, key) => off.has(key) === key.startsWith("cl:"); // a closed status's chip starts off
@@ -33,16 +46,24 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 const TWICE = 250; // a press that closes a dropdown also lands on its trigger
 const FILTER_FROM = 10; // a dropdown this long gets a filter field
 const SHOWN = 200; // a dropdown draws at most this many; typing narrows the rest
+const [RESOLVED, CLOSED] = ["Resolved", "Closed"]; // Redmine's statuses Close resolved goes from and to
+const IN_PROGRESS = "In Progress"; // the status Start work sets
 const DOWNLOADS = "~/Downloads"; // where Save puts an attachment, on the source's machine
+const [WORK, REPORTS, HOSTS] = ["tickets.work", "machines.reports", "machines.hosts"]; // as cards.js
+const LATEST = 5; // a Work list shows this many until "Show all"
 // Trackers keep a single line break; markdown would join the lines. Two spaces keep it.
 const SOFT_BREAK = /([^\n])\n(?=[^\n])/g;
 const WIDE = 760; // design px from which the list and the ticket sit side by side
-const HELP = ["j/k ticket", "enter/o open", "esc back", "v list/board", "s source", "r refresh", "m maximize", "q close",
-  "on a ticket: t title", "S status", "e description", "c comment", "ctrl-enter save/send", "w watch", "y copy link", "b browser",
+const RAIL = 680; // design px of the ticket from which its fields sit in a rail beside its text
+const TWO_UP = 540; // design px of a narrow ticket from which its fields go two to a line
+const RECENT = 4; // Activity shows from the 4th-last comment on; the rest folds into "N earlier updates"
+const HELP = ["j/k ticket", "enter/o open", "esc back", "v list/board", "s source", "r refresh", "C close resolved", "m maximize", "q close",
+  "on a ticket: t title", "S status", "e description", "c comment", "ctrl-enter save/send", "w watch", "W start work", "y copy link", "b browser",
   "in a list: j/k ↑↓ enter", "? keys"];
 
 export default class Tickets extends View {
   init(_props, cx) {
+    this.cards = props()?.view === "cards" ? new CardsView(this) : null;
     this.width = 0; // design px
     this.narrow = true;
     this.handle = cx.focus_handle();
@@ -54,7 +75,10 @@ export default class Tickets extends View {
     // "focus": leo-tabs showed the panel, or pane.go moved here (mod.json "focusable").
     cx.spawn(async (cx) => {
       for (;;) {
-        if ((await nextCommand()) === "focus") this.handle.focus();
+        const command = await nextCommand();
+        if (command === "focus") this.handle.focus();
+        else if (command === "close-resolved") this.closeResolved(cx); // the confirm dialog's answer
+        else if (command === "open" && !this.cards) this.openAsked(cx); // a card without a folder
         cx.notify();
       }
     });
@@ -65,6 +89,8 @@ export default class Tickets extends View {
     this.details = {}; // ticket key -> { state, value: detail, error }
     this.options = {}; // "<source>:<scope>:<attr>" -> { state, value: [{ id, name }], error }
     this.picked = "";
+    this.opened = {}; // ticket key -> a ticket opened from a link that the list does not hold
+    this.trail = []; // the tickets a link was followed from, latest last: Back returns to them
     this.editing = null; // on the picked ticket: the attr being typed, or "description"
     this.menu = null; // the open dropdown's attr
     this.closedAt = 0;
@@ -73,10 +99,23 @@ export default class Tickets extends View {
     this.copied = "";
     this.drag = null; // the key of the card being dragged
     this.moving = ""; // the key of the card whose status is changing
+    this.toClose = null; // the tickets the confirm dialog lists, until it answers
     this.confirm = ""; // the remove button waiting for its second press: "att:<id>", "rel:<id>", "watch:<id>"
     this.downloads = {}; // attachment id -> { state, value: path, error }
     this.images = {}; // "<source>:<attachment id>" -> { state, value: { path, width, height }, error }: images in the text
     this.textWidth = 0; // design px of the description, which images shrink to
+    this.detailWidth = 0; // design px of the ticket: from RAIL its fields sit beside its text
+    this.hover = ""; // the element the pointer is on, for what shows only then (a chevron, a remove button)
+    this.showEmpty = false; // the ticket's empty fields unfolded
+    this.allActivity = false; // the ticket's older updates unfolded
+    this.relating = false; // the relation form open
+    this.showFields = false; // a narrow ticket's fields unfolded
+    this.prs = {}; // ticket id -> { state, value: gitea.py's PRs, error }
+    this.workAll = new Set(); // the Work lists shown whole: "sessions", "tests"
+    this.tails = new Set(); // the test runs whose output tail is shown
+    this.start = null; // Start work's form while open: { host, root, env }
+    this.branch = InputState.new({ placeholder: "Branch" });
+    this.branch.on("change", (_e, cx) => cx.notify());
     this.attaching = false;
     this.attachPath = InputState.new({ placeholder: "Path on the machine, e.g. ~/logs/run.txt" });
     this.attachPath.on("submit", (_e, cx) => this.attachTyped(cx));
@@ -88,15 +127,26 @@ export default class Tickets extends View {
     this.relDelay = InputState.new({ placeholder: "days" });
     this.relDelay.on("submit", (_e, cx) => this.relate(cx));
     this.drafts = { ...(/** @type {object} */ (shared(DRAFTS)) || {}) };
-    this.comment = TextareaState.new({ placeholder: "Add a comment (Markdown)", rows: 3 });
+    this.comment = TextareaState.new({ placeholder: "Add a comment", rows: 3 });
     this.comment.set_auto_grow(3, 12);
     this.comment.on("change", (_e, cx) => cx.notify());
     this.description = TextareaState.new({ rows: 12 });
     this.description.set_auto_grow(6, 30);
+    // Ctrl+Enter in a box: the box's own Enter binding takes the key before the panel's on_key_down hears it,
+    // so its submit (Enter with its modifiers) does the work.
+    const onCtrlEnter = (state, then) => state.on("submit", (e, cx) => {
+      if (!e.secondary) return;
+      unbreak(state);
+      then(cx);
+      cx.notify();
+    });
+    onCtrlEnter(this.comment, (cx) => { if (this.comment.value().trim()) this.apply({ comment: this.comment.value().trim() }, cx); });
+    onCtrlEnter(this.description, (cx) => this.apply({ attr: "description", value: this.description.value() }, cx));
     this.line = InputState.new();
     this.line.on("submit", (_e, cx) => this.saveEdit(cx));
     this.lines = TextareaState.new({ rows: 3 });
     this.lines.set_auto_grow(2, 10);
+    onCtrlEnter(this.lines, (cx) => this.saveEdit(cx));
     this.search = InputState.new({ placeholder: "Filter…" });
     this.search.on("change", (_e, cx) => { this.menuAt = 0; cx.notify(); });
     this.search.on("submit", (_e, cx) => {
@@ -104,6 +154,7 @@ export default class Tickets extends View {
       if (item) this.pickOption(item, cx);
     });
     if (checking()) return;
+    if (this.cards) cx.timer.every(TICK_MS, (cx) => this.cards.tick(cx));
     cx.spawn(async (cx) => {
       const dir = `${appHome()}/mods/tickets`;
       const text = await readTextFile(`${dir}/sources.json`);
@@ -112,11 +163,17 @@ export default class Tickets extends View {
         const file = PROVIDERS[kind].script;
         if (file) this.scripts[file] = await readTextFile(`${dir}/${file}`);
       }
-      this.refresh(cx);
+      if (this.sources.some((s) => s.kind === "redmine")) this.scripts["gitea.py"] = await readTextFile(`${dir}/gitea.py`);
+      if (this.cards) this.cards.tick(cx);
+      else {
+        this.refresh(cx);
+        if (Date.now() - (shared(OPEN)?.at || 0) < 5000) this.openAsked(cx);
+      }
     });
   }
 
   async close() {
+    if (this.cards) return; // its drafts are a stale copy: the panel's own would be overwritten
     this.stash();
     setShared(DRAFTS, this.drafts);
   }
@@ -139,6 +196,7 @@ export default class Tickets extends View {
   refresh(cx) {
     this.details = {};
     this.options = {};
+    this.prs = {};
     const source = this.current();
     if (source) this.load(source, cx);
     cx.notify();
@@ -151,6 +209,9 @@ export default class Tickets extends View {
     cx.spawn(async (cx) => {
       const result = await run(source, provider.list(this.scripts[provider.script]), (out) => provider.parseList(out, source.name));
       this.results[source.name] = { value: this.results[source.name].value, ...result };
+      // A ticket picked before the list was read (openAsked) loads once it is in it.
+      const picked = this.ticket();
+      if (picked && !this.details[picked.key]) this.loadDetail(picked, cx);
       cx.notify();
     });
   }
@@ -168,6 +229,7 @@ export default class Tickets extends View {
     const source = this.sourceOf(ticket);
     const provider = PROVIDERS[source.kind];
     const result = await run(source, provider.view(ticket, this.scripts[provider.script]), provider.parseView);
+    if (this.opened[ticket.key] && result.value?.ticket) Object.assign(this.opened[ticket.key], result.value.ticket);
     this.details[ticket.key] = result.state === "error" && this.details[ticket.key]?.value ? { ...this.details[ticket.key], state: "ok", error: result.error } : result;
     return this.details[ticket.key];
   }
@@ -193,7 +255,20 @@ export default class Tickets extends View {
     else delete this.drafts[this.picked];
   }
 
-  pick(ticket, cx) {
+  /** Shows the ticket a card asked for (shared OPEN), and takes the keyboard. */
+  openAsked(cx) {
+    const key = shared(OPEN)?.key;
+    if (!key) return;
+    const source = this.current();
+    const ticket = (source && this.results[source.name]?.value || []).find((x) => x.key === key);
+    if (ticket) this.pick(ticket, cx);
+    else { this.stash(); this.picked = key; } // the list is still loading: load() fetches its detail
+    this.handle.focus();
+  }
+
+  /** Shows `ticket`; picked from the list (not `following` a link) it starts a new trail. */
+  pick(ticket, cx, following = false) {
+    if (!following) this.trail = [];
     if (ticket.key !== this.picked) {
       this.stash();
       this.picked = ticket.key;
@@ -203,6 +278,12 @@ export default class Tickets extends View {
       this.failed = "";
       this.confirm = "";
       this.attaching = false;
+      this.relating = false;
+      this.showEmpty = false;
+      this.allActivity = false;
+      this.workAll = new Set();
+      this.tails = new Set();
+      this.start = null;
     }
     const d = this.details[ticket.key];
     if (!d || (d.state === "error" && !d.value)) this.loadDetail(ticket, cx);
@@ -332,6 +413,189 @@ export default class Tickets extends View {
     return { state: "ok", value: { path, width, height } };
   }
 
+  // Work (Redmine tickets) -------------------------------------------------
+
+  /** Machines' list (shared "machines.hosts"), by host. */
+  hosts() {
+    return new Map(/** @type {any[]} */ (shared(HOSTS) || []).map((h) => [h.host, h]));
+  }
+
+  /** Binds folder `key` ("<host>:<root>") to ticket `id` by hand; `id` null unbinds it. */
+  bindFolder(key, id, cx) {
+    setShared(WORK, merge(bind(shared(WORK), key, id), shared(REPORTS)));
+    cx.notify();
+  }
+
+  /** Runs bash `script` in a new tab on Herdr machine `machine`, in a space in folder `root` if one is, else a new one. */
+  tab(machine, root, dir, name, script) {
+    const space = spaces().find((s) => s.machine === machine && inside(s.folder, root));
+    const argv = ["bash", "-lc", script];
+    if (space) runCommand("tab.new", { space: space.id, name, argv, folder: dir });
+    else runCommand("space.new", { machine, tab: name, argv, folder: dir });
+  }
+
+  /** Reopens a Pi session in a new tab on its machine. */
+  reopen(e, machine) {
+    const { dir, script } = resume(e);
+    this.tab(machine, e.root, dir, `#${e.ticket}`, script);
+  }
+
+  /** Opens Start work's form on the suggested folder (or closes it). */
+  toggleStart(x, cx) {
+    if (this.start) this.start = null;
+    else {
+      const w = model(shared(WORK), shared(REPORTS))[String(x.ref)];
+      this.startAt(suggest(w, shared(REPORTS), [...this.hosts().keys()]) || {}, cx);
+      this.branch.set_value(branchName(x.ref, x.title));
+    }
+    cx.notify();
+  }
+
+  /** Start work on folder `root` of `host`, with the folder's env. */
+  startAt({ host, root }, cx) {
+    this.start = { host, root, env: this.startFolder({ host, root })?.env || "" };
+    this.confirm = "";
+    cx.notify();
+  }
+
+  /** The andromeda folder (as last probed) Start work is on. */
+  startFolder({ host, root } = this.start || {}) {
+    return /** @type {any} */ (shared(REPORTS))?.[host]?.report?.andromeda?.find((a) => a.path === root);
+  }
+
+  /** Runs Start work's script in a tab on the folder's machine, binds the folder, sets the ticket In Progress. */
+  // shortcut: the refusal reads the last probe (up to 3 min old), the confirmation says what --force resets;
+  // have the script check `git status` itself if that ever bites.
+  startWork(x, cx) {
+    const { host, env } = this.start, a = this.startFolder(), id = String(x.ref), machine = this.hosts().get(host)?.name;
+    if (!a || !machine) return;
+    const branch = this.branch.value().trim();
+    this.tab(machine, a.path, a.path, `#${id}`, startScript(a, { id, subject: x.title, env, branch }));
+    this.start = null;
+    // A `<id>-` branch names the ticket, and a later branch switch in a shell should move the folder on: no
+    // binding then (an old one is dropped, it would win over the branch). Bound by hand only for another name.
+    this.bindFolder(keyOf(host, a.path), ticketOf(branch) === id ? null : id, cx);
+    if (x.status === IN_PROGRESS) return;
+    cx.spawn(async (cx) => {
+      const { change, error } = await this.statusChange(x, IN_PROGRESS);
+      if (error) this.failed = error;
+      else await this.send(x, change, cx);
+      cx.notify();
+    });
+  }
+
+  /** Start work's form: machine, folder, env and branch, then why the folder is refused or what will happen. */
+  startForm(t, x) {
+    const s = this.start, a = this.startFolder(), id = String(x.ref);
+    const nick = this.hosts().get(s.host)?.nick || s.host;
+    const piOnly = !!a && onTicket(a, id);
+    const why = !a ? "No andromeda folder reported: open the Machines panel" : piOnly ? ""
+      : refusal(a) || (!s.env ? "Pick an env" : !/^\S+$/.test(this.branch.value().trim()) ? "Type a branch (no spaces)" : "");
+    const asking = this.confirm === "start";
+    const rom = a?.repos?.find((r) => r.name === "rom")?.branch;
+    const note = why || (piOnly ? `rom is on ${rom}: opens Pi there, nothing else`
+      : `${asking ? "Sure? " : ""}Pulls, then c e ${s.env} --force resets every tracked change in ${nick} · ${a.name}, checks out the branch in rom and opens Pi`);
+    const go = (cx) => (piOnly ? this.startWork(x, cx) : this.confirmed("start", cx, () => this.startWork(x, cx)));
+    const pick = (attr, w) => div().w(w).flex_none().child(this.dropdown(t, this.entry(attr), true));
+    return v_flex().gap(8).p(10).rounded(8).border(1).border_color(t.border).text_size(12)
+      .child(h_flex().gap(6).flex_wrap().items_center()
+        .child(pick("start_machine", 220)).child(pick("start_folder", 140)).when(!piOnly, (el) => el.child(pick("start_env", 80))
+          .child(div().flex_1().min_w(200).rounded(6).border(1).border_color(t.input).bg(t.surface).px(6)
+            .child(Input.new(this.branch).w_full().text_size(12)))))
+      .child(h_flex().gap(6).items_center()
+        .child(div().flex_1().min_w(0).whitespace_normal().text_color(why || asking ? t.ansi1 : t.muted).child(note))
+        .child(button(t, "start-cancel", "Cancel", true, (cx) => this.toggleStart(x, cx)))
+        .child(button(t, "start-go", asking ? "Confirm" : piOnly ? "Open Pi" : "Start work", !why && !this.saving, go, true)));
+  }
+
+  /** The ticket's PRs, read once (gitea.py on the source's machine, ~2.5 s per repo). */
+  prsOf(x, w, cx) {
+    const id = String(x.ref);
+    if (!this.prs[id]) {
+      this.prs[id] = { state: "loading" };
+      cx.spawn(async (cx) => {
+        const argv = ["python3", "-c", this.scripts["gitea.py"], "prs", id, JSON.stringify(prRepos(w))];
+        this.prs[id] = await run(this.sourceOf(x), argv, (out) => JSON.parse(out));
+        cx.notify();
+      });
+    }
+    return this.prs[id];
+  }
+
+  /** Where the ticket was worked on, its PRs, Pi sessions and tests, as rows of one card; each list its latest LATEST until "Show all". */
+  work(t, x, heading, cx) {
+    const id = String(x.ref), hosts = this.hosts();
+    const w = model(shared(WORK), shared(REPORTS))[id] || { folders: [], sessions: [], runs: [] };
+    const bound = /** @type {any} */ (shared(WORK))?.bindings || {};
+    const prs = this.prsOf(x, w, cx);
+    const runs = tests(w.runs, prs.value);
+    const plural = (n, word) => `${n} ${word}${n > 1 ? "s" : ""}`;
+    const fig = (text, color = t.muted) => div().flex_none().font_family(mono()).text_size(12).text_color(color).child(text);
+    const at = (secs) => fig(when(secs * 1000).slice(5)).w(84);
+    const machine = (host) => div().w(90).flex_none().truncate().text_color(t.muted).child(hosts.get(host)?.nick || host);
+    const code = (text) => div().flex_1().min_w(0).truncate().font_family(mono()).text_size(12).child(text);
+    const glyph = (path) => div().flex_none().text_color(t.muted).child(svg(path).size(13));
+    const row = (key, path, onClick, tip) => h_flex().id(key).min_h(34).px(12).gap(10).items_center().text_size(12.5).min_w(0)
+      .child(glyph(path))
+      .when(!!onClick, (el) => el.cursor_pointer().hover((s) => s.bg(t.surface)).on_click((_e, cx) => onClick(cx)).tooltip(tip));
+    const flip = (set, key, cx) => { if (!set.delete(key)) set.add(key); cx.notify(); };
+    const latest = (key, list) => (this.workAll.has(key) ? list : list.slice(0, LATEST));
+    const more = (key, n) => n > LATEST && h_flex().id(`work-all-${key}`).h(30).px(12).gap(6).items_center().text_size(12.5).text_color(t.muted)
+      .cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => flip(this.workAll, key, cx))
+      .child(svg(PI(this.workAll.has(key) ? "chevron-down" : "chevron-right")).size(13))
+      .child(this.workAll.has(key) ? "Show fewer" : `Show all ${n}`);
+
+    const prRows = prs.state === "loading" ? [row("pr-loading", ICON("pr")).text_color(t.muted).child(div().frames(SPINNER, 90)).child("Looking for PRs…")]
+      : prs.state === "error" ? [row("pr-error", ICON("pr")).child(div().flex_1().min_w(0).whitespace_normal().text_color(t.ansi1).child(prs.error))]
+      : (prs.value || []).map((pr) => row(`pr-${pr.repo}-${pr.number}`, ICON("pr"), (cx) => cx.open_url(pr.url), "Open in Gitea")
+        .child(div().w(58).flex_none().truncate().text_color(t.muted).child(pr.repo.split("/").pop()))
+        .child(fig(`#${pr.number}`, t.foreground))
+        .child(div().flex_1().min_w(0).truncate().text_size(13).child(pr.title))
+        .child(div().flex_none().text_color(t.muted).child(pr.state)));
+
+    const folderRows = w.folders.length ? w.folders.map((f) => {
+      const key = keyOf(f.host, f.root);
+      return row(`wf-${key}`, ICON("folder"))
+        .child(machine(f.host))
+        .child(fig(f.root.split("/").pop(), t.foreground))
+        .child(code(Object.entries(f.branches).map(([repo, branch]) => `${repo} ${branch}`).join("  ")).text_color(t.muted))
+        .child(fig(`${when(f.first * 1000).slice(5)} – ${f.live ? "now" : when(f.last * 1000).slice(5)}`))
+        .when(bound[key] === id, (el) => el.child(button(t, `unbind-${key}`, "Unbind", true, (cx) => this.bindFolder(key, null, cx))));
+    }) : [row("wf-none", ICON("folder")).text_color(t.muted).child("Not worked on in any folder yet")];
+
+    const sessionRows = latest("sessions", w.sessions).map((e) => {
+      const on = hosts.get(e.host)?.name; // released: nowhere to reopen it
+      return row(`ws-${e.host}-${e.t}`, PI("terminal"), on && (() => this.reopen(e, on)), "Reopen in a new tab")
+        .child(at(e.t)).child(machine(e.host))
+        .child(code(e.root.split("/").pop() + (inside(e.cwd, e.root) ? e.cwd.slice(e.root.length) : "")).text_color(t.muted));
+    });
+
+    const testRows = latest("tests", runs).map((r) => {
+      const key = `${r.kind}-${r.host || r.repo}-${r.t}-${r.build ?? ""}`;
+      const [who, what, result, color, figure] = r.kind === "build" ? ["buildbot", r.builder, r.result, r.ok === false ? t.ansi1 : r.ok ? t.foreground : t.muted, `#${r.build}`]
+        : r.kind === "sanity" ? [r.host, `sanity ${r.name}${r.failed?.length ? `: ${r.failed.join(", ")}` : ""}`, r.failed?.length ? `${r.state}, ${r.failed.length} failed` : r.state, r.failed?.length ? t.ansi1 : t.muted, ""]
+        : r.kind === "running" ? [r.host, shortCmd(r.cmd), "running", t.muted, ""]
+        : [r.host, shortCmd(r.cmd), r.code === 0 ? "pass" : r.code == null ? "unknown" : "fail", r.code === 0 ? t.foreground : r.code == null ? t.muted : t.ansi1, took(r.secs)];
+      const click = r.url ? (cx) => cx.open_url(r.url) : r.tail ? (cx) => flip(this.tails, key, cx) : null;
+      return v_flex()
+        .child(row(`wt-${key}`, ICON("test"), click, r.url ? "Open the report" : "Show the output")
+          .child(at(r.t)).child(r.kind === "build" ? div().w(90).flex_none().text_color(t.muted).child(who) : machine(who))
+          .child(code(what)).child(div().flex_none().text_color(color).child(result)).when(!!figure, (el) => el.child(fig(figure))))
+        .when(this.tails.has(key), (el) => el.child(v_flex().mx(12).mb(10).px(10).py(6).rounded(8).bg(mix(t.background, t.surface, 0.5))
+          .font_family(mono()).text_size(12).text_color(t.muted).children(r.tail.split("\n").map((l) => div().child(l)))));
+    });
+
+    // One card, a rule between rows: PRs, folders, sessions, tests.
+    const rows = [...prRows, ...folderRows, ...sessionRows, more("sessions", w.sessions.length), ...testRows, more("tests", runs.length)].filter(Boolean);
+    const summary = [prs.value?.length && plural(prs.value.length, "PR"), w.folders.length && plural(w.folders.length, "folder"),
+      w.sessions.length && plural(w.sessions.length, "session"), runs.length && plural(runs.length, "test")].filter(Boolean).join(" · ");
+    return v_flex()
+      .child(heading("Work", summary, div().w(190).flex_none().child(this.dropdown(t, this.entry("work_folder"), true))))
+      .child(v_flex().rounded(10).border(1).border_color(t.border).overflow_hidden()
+        .children(rows.map((r, i) => (i ? r.border_t(1).border_color(t.border) : r))));
+  }
+
   // Dropdowns -------------------------------------------------------------
 
   /** A form entry, or one of the dropdowns that are not attributes: a relation's type, adding a watcher. */
@@ -349,6 +613,34 @@ export default class Tickets extends View {
         exclude: new Set((value?.watchers || []).map((w) => w.id)),
         pick: (o, cx) => this.apply({ watch: o.id }, cx),
       };
+    }
+    if (attr === "work_folder") {
+      const id = String(this.ticket()?.ref), hosts = this.hosts();
+      const here = new Set((model(shared(WORK), shared(REPORTS))[id]?.folders || []).filter((f) => f.live).map((f) => keyOf(f.host, f.root)));
+      return {
+        attr, type: "select", value: null, text: "Bind a folder…", placeholder: true,
+        options: known(shared(REPORTS)).filter((k) => hosts.has(k.host) && !here.has(k.key))
+          .map((k) => ({ id: k.key, name: `${hosts.get(k.host).nick || k.host} · ${k.name}` })),
+        pick: (o, cx) => this.bindFolder(o.id, id, cx),
+      };
+    }
+    if (attr.startsWith("start_") && this.start) {
+      const reports = /** @type {any} */ (shared(REPORTS)) || {}, s = this.start, a = this.startFolder();
+      const label = (h) => (h.nick ? `${h.nick} · ${h.host}` : h.host);
+      if (attr === "start_machine") {
+        const hosts = [...this.hosts().values()].filter((h) => reports[h.host]?.report?.andromeda?.length);
+        const w = model(shared(WORK), reports)[String(this.ticket()?.ref)];
+        return { attr, type: "select", value: s.host, text: s.host ? label(this.hosts().get(s.host) || { host: s.host }) : "Machine…", placeholder: !s.host,
+          options: hosts.map((h) => ({ id: h.host, name: label(h) })), pick: (o, cx) => this.startAt(suggest(w, reports, [o.id]), cx) };
+      }
+      if (attr === "start_folder") {
+        return { attr, type: "select", value: s.root, text: a?.name || "Folder…", placeholder: !a,
+          options: (reports[s.host]?.report?.andromeda || []).map((f) => ({ id: f.path, name: f.name })),
+          pick: (o, cx) => this.startAt({ host: s.host, root: o.id }, cx) };
+      }
+      return { attr, type: "select", value: s.env, text: s.env || "Env…", placeholder: !s.env,
+        options: (a?.envs?.length ? a.envs : [a?.env].filter(Boolean)).map((e) => ({ id: e, name: e })),
+        pick: (o, cx) => { s.env = o.id; this.confirm = ""; cx.notify(); } };
     }
     return value?.form.find((f) => f.attr === attr);
   }
@@ -423,17 +715,10 @@ export default class Tickets extends View {
     }
     const ticket = this.ticket();
     const value = ticket && this.details[ticket.key]?.value;
-    if (e.keystroke === "ctrl-enter" && typing && ticket) {
-      if (this.editing === "description") this.apply({ attr: "description", value: this.description.value() }, cx);
-      else if (this.editing) this.saveEdit(cx);
-      else if (this.comment.value().trim()) this.apply({ comment: this.comment.value().trim() }, cx);
-      else return false;
-      return true;
-    }
     if (name === "escape") {
       if (this.editing) this.cancel(cx);
       else if (typing) this.handle.focus();
-      else if (this.picked) this.unpick(cx);
+      else if (this.picked) this.back(cx);
       else return false;
       return true;
     }
@@ -452,6 +737,7 @@ export default class Tickets extends View {
       const sources = this.shown(), i = sources.indexOf(this.current());
       if (sources.length > 1) this.choose(sources[(i + 1) % sources.length].name, cx);
     } else if (name === "r") this.refresh(cx);
+    else if (name === "C") this.askCloseResolved();
     else if (name === "m") runCommand("leo-tabs.max");
     else if (name === "q") runCommand("leo-tabs.tickets");
     else if (name === "?") this.help = !this.help;
@@ -461,6 +747,7 @@ export default class Tickets extends View {
     else if (name === "e") this.edit({ attr: "description", value: value.description }, cx);
     else if (name === "c") this.comment.focus();
     else if (name === "w" && value.me && value.watchers) this.apply(value.watchers.some((w) => w.id === value.me) ? { unwatch: value.me } : { watch: value.me }, cx);
+    else if (name === "W" && this.sourceOf(ticket)?.kind === "redmine") this.toggleStart(ticket, cx);
     else if (name === "y") this.copy(ticket, cx);
     else if (name === "b") cx.open_url(ticket.url);
     else return false;
@@ -575,12 +862,9 @@ export default class Tickets extends View {
     this.failed = "";
     cx.notify();
     cx.spawn(async (cx) => {
-      const detail = this.details[key]?.value ? this.details[key] : await this.fetchDetail(ticket);
-      const entry = detail.value?.form.find((f) => f.place === "status");
-      const option = entry?.options?.find((o) => o.name === status);
-      if (!detail.value) this.failed = `${ticket.id}: ${detail.error}`;
-      else if (!option) this.failed = `${ticket.id} cannot go from ${ticket.status} to ${status}: the workflow does not allow it`;
-      else if (await this.send(ticket, { attr: entry.attr, value: option.id }, cx)) {
+      const { change, error } = await this.statusChange(ticket, status);
+      if (error) this.failed = error;
+      else if (await this.send(ticket, change, cx)) {
         // Where it went, until the list read again says the same.
         ticket.rank = (this.results[ticket.source]?.value || []).find((x) => x.status === status)?.rank ?? ticket.rank;
         ticket.status = status;
@@ -590,7 +874,90 @@ export default class Tickets extends View {
     });
   }
 
+  /** The change that sets the ticket's status by name, or why it cannot: the workflow's allowed statuses decide. */
+  async statusChange(ticket, status) {
+    const detail = this.details[ticket.key]?.value ? this.details[ticket.key] : await this.fetchDetail(ticket);
+    const entry = detail.value?.form.find((f) => f.place === "status");
+    const option = entry?.options?.find((o) => o.name === status);
+    if (!detail.value) return { error: `${ticket.id}: ${detail.error}` };
+    if (!option) return { error: `${ticket.id} cannot go from ${ticket.status} to ${status}: the workflow does not allow it` };
+    return { change: { attr: entry.attr, value: option.id } };
+  }
+
+  /** My Resolved tickets, when the source is Redmine. */
+  resolved() {
+    const source = this.current();
+    return source?.kind === "redmine" ? (this.results[source.name]?.value || []).filter((x) => x.status === RESOLVED && !x.closed) : [];
+  }
+
+  /** Lists them in the shipped confirm dialog; its Confirm sends tickets.close-resolved back. */
+  askCloseResolved() {
+    const tickets = this.resolved();
+    if (!tickets.length || this.saving) return;
+    this.toClose = tickets;
+    openOverlay({
+      mod: "confirm", kind: "dialog", width: 560, height: Math.min(520, 150 + 20 * tickets.length),
+      props: {
+        title: `Close ${tickets.length} resolved ticket${tickets.length > 1 ? "s" : ""}?`,
+        detail: tickets.map((x) => `${x.id}  ${x.title}`).join("\n"),
+        command: { name: "tickets.close-resolved" },
+      },
+    });
+  }
+
+  /** Sets the listed tickets to Closed, one at a time; the ones that did not go say why. */
+  closeResolved(cx) {
+    const tickets = this.toClose;
+    this.toClose = null; // another window's copy, which listed nothing, does nothing
+    if (!tickets || this.saving) return;
+    const source = this.sourceOf(tickets[0]);
+    const provider = PROVIDERS[source.kind];
+    this.saving = "close-resolved";
+    this.failed = "";
+    cx.spawn(async (cx) => {
+      const failed = [];
+      for (const ticket of tickets) {
+        const { change, error } = await this.statusChange(ticket, CLOSED);
+        const result = error ? { error } : await run(source, provider.update(ticket, change, this.scripts[provider.script]), () => true);
+        if (result.error) failed.push(error || `${ticket.id}: ${result.error}`);
+        delete this.details[ticket.key];
+      }
+      const done = tickets.length - failed.length;
+      this.saving = "";
+      this.failed = failed.join("\n");
+      notify({ title: `Closed ${done} of ${tickets.length} resolved tickets`, ...(failed.length && { body: this.failed }), level: !failed.length ? "success" : done ? "warning" : "error" });
+      const picked = this.ticket();
+      if (picked && !this.details[picked.key]) this.loadDetail(picked, cx);
+      this.load(source, cx);
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  /**
+   * Opens a link: an issue of the same tracker here, Back returning to this ticket (`hint`: what is known of it until
+   * it is read); anything else in the browser.
+   */
+  follow(url, cx, hint = {}) {
+    const from = this.ticket();
+    const found = from && PROVIDERS[this.sourceOf(from)?.kind]?.linked?.(url, from);
+    if (!found) return cx.open_url(url);
+    if (found.key === from.key) return;
+    const x = this.find(found.key) || this.opened[found.key] || (this.opened[found.key] = { ...found, ...hint });
+    this.trail.push(from.key);
+    this.pick(x, cx, true);
+  }
+
+  /** Back to the ticket a link was followed from, else to no ticket. */
+  back(cx) {
+    const key = this.trail.pop();
+    const x = key && (this.find(key) || this.opened[key]);
+    if (x) this.pick(x, cx, true);
+    else this.unpick(cx);
+  }
+
   unpick(cx) {
+    this.trail = [];
     this.stash();
     this.picked = "";
     this.editing = null;
@@ -600,10 +967,13 @@ export default class Tickets extends View {
 
   ticket() {
     const source = this.current();
-    return (source && this.results[source.name]?.value || []).find((x) => x.key === this.picked);
+    if (!source) return undefined;
+    return (this.results[source.name]?.value || []).find((x) => x.key === this.picked)
+      || (this.opened[this.picked]?.source === source.name ? this.opened[this.picked] : undefined);
   }
 
   render(cx) {
+    if (this.cards) return this.cards.render();
     const t = theme();
     const off = this.off();
     const sources = this.shown();
@@ -614,6 +984,7 @@ export default class Tickets extends View {
     const chips = [...new Set(all.map(chipOf))];
     const tickets = all.filter((x) => lit(off, chipOf(x)));
     const picked = this.ticket();
+    const resolved = this.resolved().length;
     const loading = result?.state === "loading";
     const narrow = (this.narrow = this.width < WIDE);
     const focused = this.handle.is_focused();
@@ -666,7 +1037,10 @@ export default class Tickets extends View {
         .child(text)));
     const empty = this.error ? note(this.error, t.ansi1)
       : note(loading ? "Loading…" : !source ? "No source for this computer in sources.json" : "No open tickets");
-    const detail = picked && this.detail(t, picked, this.details[picked.key], cx);
+    const detail = picked && this.detail(t, picked, this.details[picked.key], cx, {
+      back: narrow || this.trail.length ? (cx) => this.back(cx) : null,
+      close: !narrow && view === "board" ? (cx) => this.unpick(cx) : null,
+    });
 
     return v_flex().id("tickets").size_full().bg(t.background).text_color(t.foreground).text_size(13).p(narrow ? 12 : 18).gap(12)
       .rounded(10).border_1().border_color(focused || this.editing || this.menu ? t.input : t.border).overflow_hidden()
@@ -686,16 +1060,18 @@ export default class Tickets extends View {
         .when(!!state, (el) => el.child(state))
         .child(div().flex_1())
         .when(!narrow, (el) => el.child(views))
+        .when(resolved > 0, (el) => el.child(button(t, "close-resolved",
+          this.saving === "close-resolved" ? "Closing…" : `Close ${resolved} resolved`, !this.saving, () => this.askCloseResolved())))
         .child(button(t, "refresh", narrow ? svg("mods/review/icons/refresh.svg").size(14) : "Refresh", !loading, (cx) => this.refresh(cx)))
         .child(maxButton(t)))
       .when(this.help, (el) => el.child(div().text_size(11).text_color(t.muted).whitespace_normal().child(HELP.join(" · "))))
       .when(chips.length > 0 && !(narrow && picked), (el) => el.child(h_flex().items_center().gap(6).flex_wrap()
         .children(chips.map((key) => chip(key, key.slice(3), String(all.filter((x) => chipOf(x) === key).length))))))
+      // Without a ticket open, a refused move or close has no detail to show in.
+      .when(!!this.failed && !picked, (el) => el.child(div().text_color(t.ansi1).whitespace_normal().child(this.failed)))
       // Narrow: the list, or the picked ticket in its place.
       .when(narrow, (el) => el.child(picked
-        ? card().id("detail").flex_1().min_h(0).overflow_y_scrollbar()
-          .child(h_flex().px(12).pt(10).child(button(t, "back", "← Tickets", true, (cx) => this.unpick(cx))))
-          .child(detail)
+        ? card().id("detail").flex_1().min_h(0).overflow_hidden().child(detail)
         : card().id("list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.listScroll)
           .children(tickets.map(row))
           .when(!tickets.length, (el) => el.child(empty))))
@@ -703,16 +1079,12 @@ export default class Tickets extends View {
         .child(card().id("list").w(480).flex_none().overflow_y_scrollbar().track_scroll(this.listScroll)
           .children(tickets.map(row))
           .when(!tickets.length, (el) => el.child(empty)))
-        .child(card().id("detail").flex_1().min_w(0).overflow_y_scrollbar()
+        .child(card().id("detail").flex_1().min_w(0).overflow_hidden()
           .child(detail || note("Pick a ticket")))))
       .when(!narrow && view === "board", (el) => el
-        // Without a ticket open, a refused move has no detail to show in.
-        .when(!!this.failed && !picked, (el) => el.child(div().text_color(t.ansi1).child(this.failed)))
         .child(h_flex().flex_1().min_h(0).gap(14)
           .child(tickets.length ? this.board(t, tickets) : card().flex_1().child(empty))
-          .when(!!detail, (el) => el.child(card().id("detail").w(560).flex_none().overflow_y_scrollbar()
-            .child(h_flex().px(16).pt(12).justify_end().child(button(t, "close-detail", "Close", true, (cx) => this.unpick(cx))))
-            .child(detail)))));
+          .when(!!detail, (el) => el.child(card().id("detail").w(560).flex_none().overflow_hidden().child(detail)))));
   }
 
   unusual(x, field) {
@@ -755,17 +1127,33 @@ export default class Tickets extends View {
     return h_flex().id("board").flex_1().min_w(0).h_full().gap(10).overflow_x_scrollbar().children(columns(tickets).map(column));
   }
 
-  /** A dropdown: the trigger shows the value, the list opens under it. */
-  dropdown(t, entry, wide) {
+  /**
+   * A dropdown: the trigger shows the value, the list opens under it. `look`: a bordered box (default), "prop" (a
+   * field row of the ticket's fields, `labelW` its label's width), "status" (the header's pill), "crumb" (quiet text),
+   * "plus" (an icon button that adds).
+   */
+  dropdown(t, entry, wide, look = "box", labelW = 0) {
     const open = this.menu === entry.attr;
     const busy = this.saving === (entry.busyWith || entry.attr);
-    const trigger = h_flex().id(`dd-${entry.attr}`).h(26).px(8).gap(6).items_center().rounded(6).border(1)
-      .when(wide, (el) => el.w_full().max_w(420)).when(!wide, (el) => el.flex_none())
-      .border_color(open ? t.input : t.border).bg(open ? t.raised : t.background)
-      .when(!this.saving, (el) => el.cursor_pointer().hover((s) => s.bg(t.raised)).on_click((_e, cx) => this.toggleMenu(entry, cx)))
-      .child(div().flex_1().min_w(0).truncate().text_color(entry.text && !entry.placeholder ? t.foreground : t.dim).child(busy ? "Saving…" : entry.text || "(none)"))
-      .child(div().flex_none().text_color(t.muted).child(open ? "▴" : "▾"));
-    if (!open) return Popup.new(`pop-${entry.attr}`, trigger).anchor("top_left");
+    const base = h_flex().id(`dd-${entry.attr}`).items_center()
+      .when(!this.saving, (el) => el.cursor_pointer().on_click((_e, cx) => this.toggleMenu(entry, cx)));
+    const chevron = div().flex_none().text_color(t.muted).child(svg(PI("chevron-down")).size(13));
+    const trigger = look === "prop" ? this.propRow(t, entry, base, labelW, open)
+      : look === "status" ? base.h(28).pl(10).pr(8).gap(6).flex_none().rounded(7).font_weight(500).bg(open ? t.raised : t.surface).hover((s) => s.bg(t.raised))
+        .child(busy ? "Saving…" : entry.text).child(chevron)
+      : look === "crumb" ? base.px(5).py(1).flex_none().rounded(5).text_color(open ? t.foreground : t.muted).when(open, (el) => el.bg(t.surface))
+        .hover((s) => s.bg(t.surface).text_color(t.foreground)).child(busy ? "Saving…" : entry.text)
+      : look === "plus" ? base.size(24).flex_none().justify_center().rounded(6).text_color(open ? t.foreground : t.muted).when(open, (el) => el.bg(t.surface))
+        .hover((s) => s.bg(t.surface).text_color(t.foreground)).when(!open, (el) => el.tooltip(entry.text))
+        .child(busy ? div().frames(SPINNER, 90) : svg(PI("plus")).size(13))
+      : base.h(26).px(8).gap(6).rounded(6).border(1)
+        .when(wide, (el) => el.w_full().max_w(420)).when(!wide, (el) => el.flex_none())
+        .border_color(open ? t.input : t.border).bg(open ? t.raised : t.background)
+        .when(!this.saving, (el) => el.hover((s) => s.bg(t.raised)))
+        .child(div().flex_1().min_w(0).truncate().text_color(entry.text && !entry.placeholder ? t.foreground : t.dim).child(busy ? "Saving…" : entry.text || "(none)"))
+        .child(div().flex_none().text_color(t.muted).child(open ? "▴" : "▾"));
+    const anchor = look === "plus" ? "top_right" : "top_left";
+    if (!open) return Popup.new(`pop-${entry.attr}`, trigger).anchor(anchor);
     const loaded = entry.options ? { state: "ok" } : this.options[this.optionsKey(entry.optionsAttr || entry.attr)] || { state: "loading" };
     const items = this.menuItems();
     const total = (entry.options || loaded.value || []).length;
@@ -774,11 +1162,11 @@ export default class Tickets extends View {
       return h_flex().id(`opt-${entry.attr}-${o.id}`).h(28).px(8).gap(8).flex_none().items_center().rounded(6)
         .text_color(on ? t.foreground : t.muted).when(i === this.menuAt, (el) => el.bg(t.hover)).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => this.pickOption(o, cx))
-        .child(div().w(14).flex_none().child(on ? "✓" : ""))
+        .child(div().w(14).flex_none().child(on ? svg(PI("check")).size(13) : ""))
         .child(div().flex_1().min_w(0).truncate().child(o.name));
     };
-    const list = v_flex().id(`list-${entry.attr}`).w(wide && !this.narrow ? 420 : 260).mt(6).p(4).gap(1).rounded(10).bg(t.popover)
-      .border_1().border_color(t.border).shadow_lg().text_size(13)
+    const list = v_flex().id(`list-${entry.attr}`).w(look === "box" && wide && !this.narrow ? 420 : 260).mt(6).p(4).gap(1).rounded(10).bg(t.popover)
+      .border_1().border_color(t.border).shadow_lg().text_size(13).font_weight(400)
       .on_mouse_down_out((_e, cx) => this.closeMenu(cx))
       .when(total >= FILTER_FROM, (el) => el.child(div().mb(4).rounded(6).border(1).border_color(t.input).bg(t.surface).px(6)
         .child(Input.new(this.search).w_full().text_size(12))))
@@ -788,180 +1176,370 @@ export default class Tickets extends View {
         .when(loaded.state === "ok", (el) => el.children(items.slice(0, SHOWN).map(item))
           .when(!items.length, (el) => el.child(div().p(8).text_color(t.dim).child("Nothing matches")))
           .when(items.length > SHOWN, (el) => el.child(div().p(8).text_size(12).text_color(t.dim).child(`${items.length - SHOWN} more: type to narrow`)))));
-    return Popup.new(`pop-${entry.attr}`, trigger).anchor("top_left").content(list);
+    return Popup.new(`pop-${entry.attr}`, trigger).anchor(anchor).content(list);
   }
 
-  /** A typed value: shown, and an editor in its place once clicked. */
+  /** Tracks which element the pointer is on (this.hover), for what shows only then. */
+  hovered(el, key) {
+    return el.on_hover((on, cx) => {
+      const next = on ? key : this.hover === key ? "" : this.hover;
+      if (next !== this.hover) { this.hover = next; cx.notify(); }
+    });
+  }
+
+  /** One of the ticket's fields as a row: its label, its value as text; pointed at, it fills and a select shows its chevron. */
+  propRow(t, f, el, labelW, open = false, readOnly = false) {
+    const key = `prop-${f.attr}`;
+    const busy = this.saving === f.attr;
+    const text = f.text === "" || f.text == null ? "" : String(f.text).replace(/\n/g, ", ");
+    const figure = f.type === "date" || f.type === "number" || f.type === "id";
+    const value = busy ? div().flex_1().text_color(t.muted).child("Saving…")
+      : f.percent ? h_flex().flex_1().min_w(0).overflow_hidden().gap(8).items_center().child(cells(t, Number(f.value) || 0)).child(div().font_family(mono()).text_size(12).text_color(t.muted).child(`${Number(f.value) || 0}%`))
+      : div().flex_1().min_w(0).truncate().text_color(text ? t.foreground : t.dim).when(figure && !!text, (el) => el.font_family(mono()).text_size(12))
+        .child(text ? (/^https?:\/\/\S+$/.test(text) ? text.replace(/^https?:\/\/[^/]+\//, "") : text) : "None");
+    return this.hovered(el.w_full().h(28).px(6).gap(8).items_center().rounded(6).text_size(13).min_w(0)
+      .when(!readOnly, (el) => el.when(open, (e) => e.bg(t.surface)).hover((s) => s.bg(t.surface))), key)
+      .child(div().w(labelW).flex_none().truncate().text_size(12.5).text_color(t.muted).child(f.label))
+      .child(value)
+      .when(!readOnly && f.type === "select", (el) => el.child(div().flex_none().text_color(t.muted).when(!open && this.hover !== key, (e) => e.invisible())
+        .child(svg(PI("chevron-down")).size(13))));
+  }
+
+  /** A field of the ticket: a dropdown, or text that becomes an editor once clicked; info rows cannot change. */
+  prop(t, f, labelW, readOnly = false) {
+    if (this.editing === f.attr) return this.typed(t, f, "prop");
+    if (f.type === "select" && !readOnly) return this.dropdown(t, f, false, "prop", labelW);
+    const row = this.propRow(t, f, h_flex().id(`edit-${f.attr}`), labelW, false, readOnly);
+    return readOnly ? row : row.when(!this.saving, (el) => el.cursor_pointer().on_click((_e, cx) => this.edit(f, cx)));
+  }
+
+  /** A typed value being edited: the title in place, a field as its label over the editor, Cancel and Save under it. */
   typed(t, entry, look) {
     const several = entry.type === "long" || entry.type === "lines";
-    if (this.editing === entry.attr) {
-      const field = div().flex_1().min_w(0).rounded(6).border(1).border_color(t.input).bg(t.surface).px(6).py(several ? 4 : 0)
-        .child(several ? Textarea.new(this.lines).w_full().text_size(12) : Input.new(this.line).w_full().text_size(look === "title" ? 15 : 12));
-      return h_flex().flex_1().min_w(0).gap(6).items_start()
-        .child(field)
-        .child(button(t, `cancel-${entry.attr}`, "Cancel", true, (cx) => this.cancel(cx)))
-        .child(button(t, `save-${entry.attr}`, this.saving === entry.attr ? "Saving…" : "Save", !this.saving, (cx) => this.saveEdit(cx), true));
+    if (this.editing !== entry.attr) {
+      return div().id(`edit-${entry.attr}`).ml(-5).px(5).py(1).rounded(6)
+        .when(!this.saving, (el) => el.cursor_pointer().hover((s) => s.bg(t.surface)).on_click((_e, cx) => this.edit(entry, cx)))
+        .child(String(entry.text));
     }
-    const hint = entry.type === "date" ? "YYYY-MM-DD" : entry.type === "lines" ? "one per line" : "Set…";
-    return div().id(`edit-${entry.attr}`).flex_1().min_w(0).px(4).py(3).rounded(5)
-      .when(!this.saving, (el) => el.cursor_pointer().hover((s) => s.bg(t.raised)).on_click((_e, cx) => this.edit(entry, cx)))
-      .child(entry.text === "" ? div().text_color(t.dim).child(hint) : div().child(String(entry.text)));
+    const field = div().flex_1().min_w(0).rounded(6).border(1).border_color(t.input).bg(t.surface).px(6).py(several ? 4 : 0).font_weight(400)
+      .child(several ? Textarea.new(this.lines).w_full().text_size(13) : Input.new(this.line).w_full().text_size(look === "title" ? 16 : 13));
+    const buttons = [
+      button(t, `cancel-${entry.attr}`, "Cancel", true, (cx) => this.cancel(cx)),
+      button(t, `save-${entry.attr}`, this.saving === entry.attr ? "Saving…" : "Save", !this.saving, (cx) => this.saveEdit(cx), true),
+    ];
+    if (look === "title") return h_flex().flex_1().min_w(0).gap(6).items_start().text_size(13).child(field).children(buttons);
+    const hint = entry.type === "date" ? "YYYY-MM-DD" : entry.type === "lines" ? "one per line" : "";
+    return v_flex().w_full().gap(6).px(6).py(4).text_size(13)
+      .child(h_flex().gap(8).text_size(12.5).text_color(t.muted).child(entry.label).when(!!hint, (el) => el.child(div().text_color(t.dim).child(hint))))
+      .child(field)
+      .child(h_flex().gap(6).justify_end().children(buttons));
   }
 
-  detail(t, x, d, cx) {
-    const narrow = this.narrow;
+  /** The picked ticket: a header that stays (what you act on), then its text, work and activity; its fields beside them when the ticket is wide. */
+  detail(t, x, d, cx, { back = null, close = null } = {}) {
     const value = d?.value;
-    const markdown = (id, text) => v_flex().gap(8).children(inlineImages(text.replace(/\r\n/g, "\n"), value?.attachments).map((part, i) => part.image
-      ? this.picture(t, x, part.image, cx)
-      : TextView.markdown(`${id}-${i}`, part.text.replace(SOFT_BREAK, "$1  \n")).selectable(true)));
-    const section = (title, extra) => h_flex().gap(8).items_center().text_size(12).text_color(t.muted)
-      .child(div().flex_1().child(title)).when(!!extra, (el) => el.child(extra));
-    const box = (child) => div().rounded(8).border(1).border_color(t.input).bg(t.surface).px(8).py(6).child(child);
-    const titleEntry = value?.form.find((f) => f.place === "title");
-    const statusEntry = value?.form.find((f) => f.place === "status");
+    const rail = this.detailWidth >= RAIL;
+    const pad = rail ? 22 : 16;
+    const entryOf = (attr) => value?.form.find((f) => f.attr === attr || f.place === attr);
+    const titleEntry = entryOf("title"), statusEntry = entryOf("status");
+    const redmine = this.sourceOf(x)?.kind === "redmine";
+    const base = x.url.replace(/\/issues\/\d+$/, "");
+    const markdown = (id, text) => v_flex().gap(8).text_size(14)
+      .children(inlineImages(shortLinks(text.replace(/\r\n/g, "\n"), base), value?.attachments).map((part, i) => part.image
+        ? this.picture(t, x, part.image, cx)
+        : TextView.markdown(`${id}-${i}`, part.text.replace(SOFT_BREAK, "$1  \n")).selectable(true).on_link_click((url, cx) => this.follow(url, cx))));
+    const fig = (text, color = t.dim) => div().flex_none().font_family(mono()).text_size(12).text_color(color).child(text);
+    const heading = (title, figure, extra) => h_flex().h(26).mb(8).gap(8).items_center()
+      .child(div().flex_none().font_weight(600).child(title))
+      .when(!!figure, (el) => el.child(typeof figure === "string" ? fig(figure) : figure))
+      .child(div().flex_1())
+      .when(!!extra, (el) => el.child(extra));
+    const small = (title, figure, extra) => h_flex().h(24).pl(6).gap(6).items_center().text_size(12.5).text_color(t.muted)
+      .child(title).when(!!figure, (el) => el.child(fig(String(figure)))).child(div().flex_1()).when(!!extra, (el) => el.child(extra));
+    const sectionHead = rail ? small : heading;
+    const field = (state, w) => div().when(!!w, (el) => el.w(w).flex_none()).when(!w, (el) => el.flex_1().min_w(0))
+      .rounded(6).border(1).border_color(t.input).bg(t.surface).px(6).child(Input.new(state).w_full().text_size(12));
+    const toggle = (name, cx, then) => { this[name] = !this[name]; if (then) then(); cx.notify(); };
 
+    // Header ---------------------------------------------------------------
     const watching = !!value?.me && !!value?.watchers && value.watchers.some((w) => w.id === value.me);
-    const actions = [
-      !!value?.me && !!value?.watchers && button(t, "watch-me", this.saving === (watching ? "unwatch" : "watch") ? "Saving…" : watching ? "Unwatch" : "Watch", !this.saving,
-        (cx) => this.apply(watching ? { unwatch: value.me } : { watch: value.me }, cx)),
-      button(t, "copy", this.copied === x.key ? "Copied" : "Copy link", true, (cx) => this.copy(x, cx)),
-      button(t, "open", narrow ? "Open" : "Open in browser", true, (cx) => cx.open_url(x.url)),
-    ].filter(Boolean);
-    const title = v_flex().flex_1().min_w(0).text_size(15).font_weight(500)
-      .child(div().font_family(mono()).text_size(13).text_color(t.muted).child(x.id))
-      .child(titleEntry ? this.typed(t, titleEntry, "title") : div().child(x.title));
-    // Narrow: the buttons go under the title.
-    const head = v_flex().gap(8)
-      .child(narrow ? title : h_flex().gap(10).items_start().child(title).children(actions))
-      .when(narrow, (el) => el.child(h_flex().gap(6).flex_wrap().children(actions)))
-      .child(h_flex().gap(8).flex_wrap().items_center().text_size(12).text_color(t.muted)
-        .child(statusEntry ? this.dropdown(t, statusEntry, false) : div().text_color(t.foreground).child(x.status))
-        .when(!!x.priority, (el) => el.child(x.priority))
-        .child(div().text_color(t.dim).child(x.project))
-        .child(div().font_family(mono()).text_color(t.dim).child(`updated ${ago(x.updated)} ago`)));
+    const crumbs = ["project_id", "tracker_id"].map(entryOf).filter(Boolean);
+    const idLine = h_flex().h(28).gap(8).items_center().min_w(0)
+      .when(!!back, (el) => el.child(iconButton(t, "back", PI("arrow-left"), this.trail.length ? `Back to ${(this.find(this.trail[this.trail.length - 1]) || this.opened[this.trail[this.trail.length - 1]])?.id || "the last ticket"} (esc)` : "Back to the list (esc)", back).ml(-6)))
+      .child(fig(x.id, t.muted))
+      .child(h_flex().flex_1().min_w(0).overflow_hidden().gap(3).items_center().text_size(12.5).text_color(t.muted)
+        .child(div().text_color(t.dim).pr(3).child("·"))
+        .when(!crumbs.length, (el) => el.child(div().min_w(0).truncate().child(x.project)))
+        .children(crumbs.flatMap((f, i) => [i ? div().text_color(t.dim).child("/") : null, this.dropdown(t, f, false, "crumb")]).filter(Boolean)))
+      .when(!!value?.me && !!value?.watchers, (el) => el.child(iconButton(t, "watch-me", ICON("eye"), watching ? "Watching: stop (w)" : "Watch (w)",
+        !this.saving && ((cx) => this.apply(watching ? { unwatch: value.me } : { watch: value.me }, cx)), watching)))
+      .child(iconButton(t, "copy", this.copied === x.key ? PI("check") : ICON("link"), this.copied === x.key ? "Copied" : "Copy link (y)", (cx) => this.copy(x, cx)))
+      .child(iconButton(t, "open", ICON("external"), "Open in browser (b)", (cx) => cx.open_url(x.url)))
+      .when(!!close, (el) => el.child(iconButton(t, "close-detail", PI("close"), "Close (esc)", close)));
+    const assignee = entryOf("assigned_to_id")?.text;
+    const state = h_flex().gap(10).items_center().min_w(0)
+      .child(statusEntry ? this.dropdown(t, statusEntry, false, "status") : h_flex().h(28).px(10).flex_none().items_center().rounded(7).bg(t.surface).font_weight(500).child(x.status))
+      .child(h_flex().flex_1().min_w(0).gap(6).items_center().text_size(12.5).text_color(t.muted)
+        .when(rail && !!assignee, (el) => el.child(div().min_w(0).truncate().child(assignee)).child(div().flex_none().text_color(t.dim).child("·")))
+        .when(!!x.updated, (el) => el.child(div().flex_none().child("updated")).child(fig(ago(x.updated), t.muted)).child(div().flex_none().child("ago"))))
+      .when(redmine, (el) => el.child(button(t, "start", "Start work", !this.saving, (cx) => this.toggleStart(x, cx), true, true)));
+    const head = v_flex().flex_none().px(pad).pt(12).pb(14).gap(4).border_b(1).border_color(t.border)
+      .child(idLine)
+      .child(div().mt(2).mb(6).text_size(rail ? 18 : 17).font_weight(600).whitespace_normal()
+        .child(titleEntry ? this.typed(t, titleEntry, "title") : div().child(x.title)))
+      .child(state)
+      .when(!!this.start, (el) => el.child(div().mt(10).child(this.startForm(t, x))))
+      .when(!!this.failed, (el) => el.child(div().mt(8).text_color(t.ansi1).whitespace_normal().child(this.failed)))
+      .when(!!d?.error, (el) => el.child(div().mt(8).text_color(t.ansi1).whitespace_normal().child(d.error)));
+    const root = v_flex().id(`ticket-${x.key}`).size_full().min_h(0)
+      .on_size_change((box, cx) => {
+        const width = box.width / (settings().zoom || 1);
+        if (Math.abs(width - this.detailWidth) < 1) return;
+        this.detailWidth = width;
+        cx.notify();
+      })
+      .when(!!value?.attachments, (el) => el.on_drop((e, cx) => this.drop(e.paths, cx)))
+      .child(head);
+    if (!value) return root.when(d?.state !== "error", (el) => el.child(div().p(pad).text_color(t.muted).child("Loading…")));
 
-    const body = v_flex().p(narrow ? 12 : 16).gap(16).child(head)
-      .when(!!this.failed, (el) => el.child(div().text_color(t.ansi1).child(this.failed)))
-      .when(!!d?.error, (el) => el.child(div().text_color(t.ansi1).child(d.error)));
-    if (!value) return body.child(d?.state === "error" ? div().text_color(t.ansi1).child(d.error) : div().text_color(t.muted).child("Loading…"));
+    // Fields: the set ones, then the empty ones folded ---------------------
+    const labelW = rail ? 78 : 72;
+    const fields = value.form.filter((f) => !f.place && f.attr !== "project_id" && f.attr !== "tracker_id");
+    const empty = fields.filter((f) => f.text === "" && this.editing !== f.attr);
+    const info = value.info.map(([label, text]) => ({ attr: `info-${label}`, label, text: /^\d{4}-\d{2}-\d{2}T/.test(text) ? stamp(text, false) : text }));
+    const props = [...fields.filter((f) => !empty.includes(f)).map((f) => [f, this.prop(t, f, labelW)]), ...info.map((f) => [f, this.prop(t, f, labelW, true)])];
+    const folded = empty.length > 0 && h_flex().id("empty-fields").h(28).px(6).gap(6).items_center().text_size(12.5).text_color(t.muted)
+      .cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => toggle("showEmpty", cx))
+      .child(svg(PI(this.showEmpty ? "chevron-down" : "chevron-right")).size(13))
+      .child(`${empty.length} empty field${empty.length > 1 ? "s" : ""}`);
+    const emptyProps = this.showEmpty ? empty.map((f) => [f, this.prop(t, f, labelW)]) : [];
+    // Narrow: two to a line when they fit (TWO_UP), a field being edited across the whole line.
+    const half = (f) => this.detailWidth >= TWO_UP && this.editing !== f.attr;
+    const grid = (list) => h_flex().flex_wrap().children(list.map(([f, el]) => div().min_w(0).when(!half(f), (d) => d.w_full()).when(half(f), (d) => d.w_1_2()).child(el)));
+    // Narrow: folded into one line of their values, so the text comes first; unfolded until folded again.
+    const summary = h_flex().id("fields").h(28).px(6).gap(6).items_center().text_size(12.5).text_color(t.muted).min_w(0)
+      .cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => toggle("showFields", cx))
+      .child(svg(PI(this.showFields ? "chevron-down" : "chevron-right")).size(13))
+      .child(div().flex_none().child("Fields"))
+      .when(!this.showFields, (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim)
+        .child(fields.filter((f) => f.text !== "" && f.type === "select" && !f.options).map((f) => f.text).join(" · "))));
+    const fieldsBlock = rail
+      ? v_flex().gap(1).children(props.map(([, el]) => el)).when(!!folded, (el) => el.child(folded)).children(emptyProps.map(([, el]) => el))
+      : v_flex().when(fields.length > 0, (el) => el.child(summary)).when(this.showFields || !fields.length, (el) => el.child(grid(props))
+        .when(!!folded, (el) => el.child(folded)).when(emptyProps.length > 0, (el) => el.child(grid(emptyProps))));
 
-    const rowOf = (name, control) => h_flex().gap(12).items_start().text_size(12)
-      .child(div().w(narrow ? 96 : 140).flex_none().py(5).truncate().text_color(t.muted).child(name))
-      .child(control);
-    const form = value.form.filter((f) => !f.place).map((f) =>
-      rowOf(f.label, f.type === "select" ? h_flex().flex_1().min_w(0).py(1).child(this.dropdown(t, f, true)) : this.typed(t, f)));
-    const info = value.info.map(([name, text]) => rowOf(name, div().flex_1().min_w(0).px(4).py(5).child(String(text))));
+    // Related tickets -----------------------------------------------------
+    const remover = (key, tip, run, shown) => {
+      const asking = this.confirm === key;
+      return h_flex().id(`rm-${key}`).h(22).min_w(22).px(asking ? 6 : 0).flex_none().items_center().justify_center().rounded(5)
+        .text_size(12).text_color(asking ? t.ansi1 : t.muted)
+        .when(!shown && !asking, (el) => el.invisible())
+        .when(!this.saving, (el) => el.cursor_pointer().hover((s) => s.bg(t.raised).text_color(asking ? t.ansi1 : t.foreground))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.confirmed(key, cx, () => run(cx)); }))
+        .when(!asking, (el) => el.tooltip(tip))
+        .child(asking ? "Remove?" : svg(PI("close")).size(12));
+    };
+    const timed = this.relType === "precedes" || this.relType === "follows";
+    const relForm = v_flex().gap(6).pt(6).when(rail, (el) => el.px(6))
+      .child(rail ? this.dropdown(t, this.entry("relation_type"), true)
+        : h_flex().gap(6).child(div().w(180).flex_none().child(this.dropdown(t, this.entry("relation_type"), true))).child(field(this.relTo)).when(timed, (el) => el.child(field(this.relDelay, 70))))
+      .when(rail, (el) => el.child(h_flex().gap(6).child(field(this.relTo)).when(timed, (el) => el.child(field(this.relDelay, 70)))))
+      .child(h_flex().gap(6).justify_end()
+        .child(button(t, "rel-cancel", "Cancel", true, (cx) => toggle("relating", cx)))
+        .child(button(t, "rel-add", this.saving === "relate" ? "Saving…" : "Add relation", !this.saving, (cx) => this.relate(cx), true)));
+    // A relation (with its id, removable) or a subtask; a click opens it here.
+    const relRow = (r) => {
+      const key = r.id ? `rel-${r.id}` : `sub-${r.to}`;
+      return this.hovered(v_flex().id(key).px(6).py(5).gap(1).rounded(6).cursor_pointer().hover((s) => s.bg(t.surface))
+        .on_click((_e, cx) => this.follow(r.url, cx, { title: r.title, status: r.status }))
+        .child(h_flex().gap(7).items_center().min_w(0)
+          .child(fig(`#${r.to}`, t.foreground)).child(div().flex_1().min_w(0).truncate().child(r.title))
+          .when(!!r.id, (el) => el.child(remover(`rel:${r.id}`, "Remove the relation", (cx) => this.apply({ unrelate: r.id }, cx), this.hover === key))))
+        .child(div().text_size(12).text_color(t.muted).child(r.status ? `${r.label} · ${r.status}` : r.label)), key);
+    };
+    const related = [...(value.relations || []), ...(value.subtasks || []).map((c) => ({ ...c, label: "Subtask", status: "" }))];
+    const plus = (id, tip, on, onClick) => iconButton(t, id, PI("plus"), tip, onClick, on, true);
+    const relations = value.relations && v_flex()
+      .child(sectionHead("Related", related.length || "", plus("rel-new", "Add a relation", this.relating, (cx) => toggle("relating", cx, () => this.relTo.focus()))))
+      .when(!related.length && !this.relating, (el) => el.child(div().px(rail ? 6 : 0).text_size(12.5).text_color(t.dim).child("None")))
+      .when(related.length > 0, (el) => el.child(v_flex().when(!rail, (el) => el.mx(-6)).children(related.map(relRow))))
+      .when(this.relating, (el) => el.child(relForm));
 
+    // Watchers ------------------------------------------------------------
+    const person = (w) => {
+      const key = `watcher-${w.id}`;
+      return this.hovered(h_flex().id(key).h(26).px(6).gap(8).items_center().rounded(6).min_w(0)
+        .when(rail, (el) => el.w_full())
+        .child(avatar(t, w.name, 20))
+        .child(div().min_w(0).truncate().child(w.name))
+        .when(w.id === value.me, (el) => el.child(div().flex_none().h(18).px(5).rounded(5).bg(t.surface).text_size(11).text_color(t.muted).child("you")))
+        .when(rail, (el) => el.child(div().flex_1()))
+        .child(remover(`watch:${w.id}`, "Remove the watcher", (cx) => this.apply({ unwatch: w.id }, cx), this.hover === key)), key);
+    };
+    const watchers = value.watchers && v_flex()
+      .child(sectionHead("Watchers", value.watchers.length || "", this.dropdown(t, this.entry("watcher"), false, "plus")))
+      .when(!value.watchers.length, (el) => el.child(div().px(rail ? 6 : 0).text_size(12.5).text_color(t.dim).child("None")))
+      // Narrow: side by side, wrapping.
+      .child(rail ? v_flex().children(value.watchers.map(person)) : h_flex().ml(-6).flex_wrap().gap_x(4).children(value.watchers.map(person)));
+
+    // Attachments ---------------------------------------------------------
+    const attachRow = (a) => {
+      const key = `att-${a.id}`, lit = this.hover === key;
+      const saved = this.downloads[a.id];
+      const saveButton = iconButton(t, `save-${a.id}`, ICON("download"), `Save to ${DOWNLOADS}`,
+        saved?.state !== "loading" && ((cx) => { cx.stop_propagation(); this.save(a, cx); }), false, true);
+      return this.hovered(v_flex().id(key).px(6).py(5).gap(1).rounded(6).cursor_pointer().hover((s) => s.bg(t.surface)).tooltip("Open in the browser")
+        .on_click((_e, cx) => cx.open_url(a.url))
+        .child(h_flex().gap(7).items_center().min_w(0)
+          .child(div().flex_none().text_color(t.muted).child(svg(ICON("paperclip")).size(13)))
+          .child(div().flex_1().min_w(0).truncate().child(a.name))
+          .child(saved?.state === "loading" ? div().text_color(t.muted).frames(SPINNER, 90) : lit ? saveButton : div())
+          .child(remover(`att:${a.id}`, "Remove the attachment", (cx) => this.apply({ unattach: a.id }, cx), lit)))
+        .child(h_flex().gap(6).text_size(12).text_color(t.muted).min_w(0)
+          .child(fig(size(a.size), t.muted)).child(div().min_w(0).truncate().child(a.author)).child(fig(stamp(a.at, false))))
+        .when(!!a.description, (el) => el.child(div().text_size(12).text_color(t.muted).child(a.description)))
+        .when(saved?.state === "ok", (el) => el.child(fig(`saved to ${saved.value}`)))
+        .when(saved?.state === "error", (el) => el.child(div().text_size(12).text_color(t.ansi1).child(saved.error))), key);
+    };
+    const attachForm = v_flex().gap(6).pt(6).when(rail, (el) => el.px(6))
+      .child(h_flex().gap(6).when(rail, (el) => el.flex_wrap()).child(field(this.attachPath)).child(rail ? field(this.attachNote) : field(this.attachNote, 200)))
+      .child(h_flex().gap(6).justify_end()
+        .child(button(t, "att-cancel", "Cancel", true, (cx) => toggle("attaching", cx)))
+        .child(button(t, "att-upload", this.saving === "attach" ? "Uploading…" : "Upload", !this.saving, (cx) => this.attachTyped(cx), true)));
+    const attachments = value.attachments && v_flex()
+      .child(sectionHead("Attachments", value.attachments.length || "", plus("att-add", "Add a file by its path", this.attaching,
+        (cx) => toggle("attaching", cx, () => this.attachPath.focus()))))
+      .child(v_flex().when(!rail, (el) => el.mx(-6)).children(value.attachments.map(attachRow)))
+      .when(!value.attachments.length && !this.attaching, (el) => el.child(h_flex().h(34).when(rail, (el) => el.mx(6)).gap(6).items_center().justify_center()
+        .rounded(8).border(1).border_dashed().border_color(t.input).text_size(12.5).text_color(t.dim)
+        .child(svg(ICON("paperclip")).size(13)).child("Drop files on the ticket")))
+      .when(this.attaching, (el) => el.child(attachForm));
+
+    // Description ---------------------------------------------------------
     const editing = this.editing === "description";
     const drafted = this.drafts[x.key]?.description !== undefined;
     const descEntry = { attr: "description", value: value.description };
+    const description = v_flex().id("description")
+      .on_size_change((box, cx) => {
+        const width = box.width / (settings().zoom || 1);
+        if (Math.abs(width - this.textWidth) < 1) return;
+        this.textWidth = width;
+        cx.notify();
+      })
+      .child(heading("Description", drafted && !editing ? div().text_size(12.5).text_color(t.muted).child("unsaved edit") : "", editing
+        ? h_flex().gap(6)
+          .child(button(t, "desc-cancel", "Cancel", true, (cx) => this.cancel(cx)))
+          .child(button(t, "desc-save", this.saving === "description" ? "Saving…" : "Save", !this.saving,
+            (cx) => this.apply({ attr: "description", value: this.description.value() }, cx), true))
+        : iconButton(t, "desc-edit", ICON("pencil"), drafted ? "Continue editing (e)" : "Edit (e)", !this.saving && ((cx) => this.edit(descEntry, cx)), false, true)))
+      .child(editing ? div().rounded(8).border(1).border_color(t.input).bg(t.surface).px(8).py(6).child(Textarea.new(this.description).w_full().text_size(13))
+        : value.description ? markdown(`desc-${x.key}`, value.description) : div().text_color(t.dim).child("No description"));
+
+    // Activity: comments and changes in time order, the older ones folded -
+    const items = [...value.comments.map((c) => ({ ...c, comment: true })), ...(value.events || [])]
+      .sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
+    const said = items.flatMap((it, i) => (it.comment ? [i] : []));
+    const from = this.allActivity || said.length <= RECENT ? 0 : said[said.length - RECENT];
+    const comment = (c) => h_flex().py(10).gap(10).items_start()
+      .child(avatar(t, c.author, 22).mt(1))
+      .child(v_flex().flex_1().min_w(0)
+        .child(h_flex().h(22).gap(8).items_center().child(div().font_weight(500).child(c.author)).child(fig(stamp(c.at))))
+        .when(!!c.replyTo, (el) => el.child(h_flex().mt(4).mb(6).child(h_flex().h(22).px(7).gap(5).items_center().rounded(5).bg(t.surface).text_size(12).text_color(t.muted)
+          .child(svg(ICON("reply")).size(12)).child(c.replyTo))))
+        .child(markdown(`c-${x.key}-${c.at}`, c.body)));
+    const event = (e) => h_flex().min_h(30).gap(10).items_center().text_size(12.5).text_color(t.muted)
+      .child(h_flex().w(22).flex_none().justify_center().child(div().size(6).rounded(3).bg(t.dim)))
+      .child(h_flex().flex_1().min_w(0).gap(5).items_start()
+        .child(div().flex_none().font_weight(500).text_color(t.foreground).child(e.author))
+        .child(div().flex_1().min_w(0).whitespace_normal().child(e.text)))
+      .child(fig(stamp(e.at, false)));
     const ready = !!this.comment.value().trim() && !this.saving;
-    const remove = (key, run) => this.confirm === key
-      ? button(t, `rm-${key}`, "Confirm", !this.saving, (cx) => this.confirmed(key, cx, () => run(cx)), true)
-      : button(t, `rm-${key}`, "Remove", !this.saving, (cx) => this.confirmed(key, cx, () => run(cx)));
-    const field = (state, w) => div().when(!!w, (el) => el.w(w).flex_none()).when(!w, (el) => el.flex_1().min_w(0))
-      .rounded(6).border(1).border_color(t.input).bg(t.surface).px(6).child(Input.new(state).w_full().text_size(12));
-    const dim = (text) => div().flex_none().font_family(mono()).text_size(12).text_color(t.dim).child(text);
+    const send = (cx) => this.apply({ comment: this.comment.value().trim() }, cx);
+    const sendButton = h_flex().id("comment").size(28).flex_none().rounded(14).items_center().justify_center()
+      .bg(ready ? t.accent : t.raised).text_color(ready ? t.accent_foreground : t.dim)
+      .when(ready, (el) => el.cursor_pointer().hover((s) => s.opacity(0.86)).on_click((_e, cx) => send(cx)))
+      .tooltip("Send (ctrl-enter)")
+      .child(this.saving === "comment" ? div().frames(SPINNER, 90) : svg(PI("arrow-up")).size(15));
+    const activity = v_flex()
+      .child(heading("Activity", value.comments.length ? `${value.comments.length} comment${value.comments.length > 1 ? "s" : ""}` : "No comments"))
+      .when(from > 0, (el) => el.child(h_flex().id("earlier").h(30).mb(4).gap(8).items_center().text_size(12.5).text_color(t.muted)
+        .cursor_pointer().hover((s) => s.text_color(t.foreground))
+        .on_click((_e, cx) => toggle("allActivity", cx))
+        .child(svg(PI("chevron-right")).size(13)).child(`${from} earlier update${from > 1 ? "s" : ""}`)
+        .child(div().flex_1().h(1).bg(t.border))))
+      .children(items.slice(from).map((it) => (it.comment ? comment(it) : event(it))))
+      .child(v_flex().id("comment-box").mt(14).pt(12).pb(10).pl(14).pr(12).rounded(14).bg(t.surface).border_1().border_color(mix(t.border, t.accent, 0.45))
+        .child(Textarea.new(this.comment).w_full().text_size(14))
+        .child(h_flex().mt(8).items_center().text_size(12).text_color(t.dim).child("Markdown · ctrl-enter sends").child(div().flex_1()).child(sendButton)));
 
-    const attachments = value.attachments && v_flex().id("attachments").gap(6)
-      .on_drop((e, cx) => this.drop(e.paths, cx))
-      .child(section(value.attachments.length ? `${value.attachments.length} attachment${value.attachments.length > 1 ? "s" : ""} · drop files here to add` : "No attachments · drop files here to add",
-        !this.attaching && button(t, "att-add", this.saving === "attach" ? "Uploading…" : "Add file", !this.saving, (cx) => { this.attaching = true; this.attachPath.focus(); cx.notify(); })))
-      .children(value.attachments.map((a) => {
-        const saved = this.downloads[a.id];
-        const name = div().id(`att-${a.id}`).flex_1().min_w(0).truncate().cursor_pointer().hover((s) => s.text_color(t.accent))
-          .on_click((_e, cx) => cx.open_url(a.url)).child(a.name);
-        const meta = [dim(size(a.size)), div().flex_none().text_color(t.muted).child(a.author), dim(when(a.at))];
-        const buttons = [
-          button(t, `save-${a.id}`, saved?.state === "loading" ? "Saving…" : "Save", saved?.state !== "loading", (cx) => this.save(a, cx)),
-          remove(`att:${a.id}`, (cx) => this.apply({ unattach: a.id }, cx)),
-        ];
-        // Narrow: the name and its buttons, then who and when.
-        return v_flex().gap(2).text_size(12)
-          .child(narrow
-            ? h_flex().gap(8).items_center().child(name).children(buttons)
-            : h_flex().gap(8).items_center().child(name).children(meta).children(buttons))
-          .when(narrow, (el) => el.child(h_flex().gap(8).flex_wrap().items_center().children(meta)))
-          .when(!!a.description, (el) => el.child(div().text_color(t.muted).child(a.description)))
-          .when(saved?.state === "ok", (el) => el.child(div().font_family(mono()).text_color(t.dim).child(`saved to ${saved.value}`)))
-          .when(saved?.state === "error", (el) => el.child(div().text_color(t.ansi1).child(saved.error)));
-      }))
-      .when(this.attaching, (el) => el.child(h_flex().gap(6).items_center().when(narrow, (el) => el.flex_wrap())
-        .child(narrow ? field(this.attachPath).w_full() : field(this.attachPath))
-        .child(narrow ? field(this.attachNote).w_full() : field(this.attachNote, 200))
-        .child(button(t, "att-cancel", "Cancel", true, (cx) => { this.attaching = false; cx.notify(); }))
-        .child(button(t, "att-upload", this.saving === "attach" ? "Uploading…" : "Upload", !this.saving, (cx) => this.attachTyped(cx), true))));
-
-    const timed = this.relType === "precedes" || this.relType === "follows";
-    const relations = value.relations && v_flex().gap(6)
-      .child(section(value.relations.length ? `${value.relations.length} related ticket${value.relations.length > 1 ? "s" : ""}` : "No related tickets"))
-      .children(value.relations.map((r) => {
-        const id = div().id(`rel-${r.id}`).flex_none().font_family(mono()).cursor_pointer().hover((s) => s.text_color(t.accent))
-          .on_click((_e, cx) => cx.open_url(r.url)).child(`#${r.to}`);
-        const title = div().flex_1().min_w(0).truncate().child(r.title);
-        const unrelate = remove(`rel:${r.id}`, (cx) => this.apply({ unrelate: r.id }, cx));
-        // Narrow: the ticket on the first line, how it relates under it.
-        return narrow
-          ? v_flex().gap(2).text_size(12)
-            .child(h_flex().gap(8).items_center().child(id).child(title).child(unrelate))
-            .child(div().text_color(t.muted).child(`${r.label} · ${r.status}`))
-          : h_flex().gap(8).items_center().text_size(12)
-            .child(div().w(140).flex_none().truncate().text_color(t.muted).child(r.label))
-            .child(id).child(title)
-            .child(div().flex_none().text_color(t.muted).child(r.status))
-            .child(unrelate);
-      }))
-      .child(h_flex().gap(6).items_center().when(narrow, (el) => el.flex_wrap())
-        .child(div().w(200).flex_none().child(this.dropdown(t, this.entry("relation_type"), true)))
-        .child(field(this.relTo, 110))
-        .when(timed, (el) => el.child(field(this.relDelay, 80)))
-        .when(!narrow, (el) => el.child(div().flex_1()))
-        .child(button(t, "rel-add", this.saving === "relate" ? "Saving…" : "Add relation", !this.saving, (cx) => this.relate(cx), true)));
-
-    const watchers = value.watchers && v_flex().gap(6)
-      .child(section(value.watchers.length ? `${value.watchers.length} watcher${value.watchers.length > 1 ? "s" : ""}` : "No watchers"))
-      .child(h_flex().gap(6).flex_wrap().items_center()
-        .children(value.watchers.map((w) => h_flex().h(26).pl(9).pr(3).gap(4).items_center().rounded(7).border(1).border_color(t.border).flex_none()
-          .child(w.name)
-          .child(div().id(`unwatch-${w.id}`).px(5).rounded(5).text_color(this.confirm === `watch:${w.id}` ? t.ansi1 : t.muted)
-            .when(!this.saving, (el) => el.cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
-              .on_click((_e, cx) => this.confirmed(`watch:${w.id}`, cx, () => this.apply({ unwatch: w.id }, cx))))
-            .child(this.confirm === `watch:${w.id}` ? "remove?" : "×"))))
-        .child(div().w(220).flex_none().child(this.dropdown(t, this.entry("watcher"), true))));
-
-    return body
-      .child(v_flex().gap(2).children(form))
-      .when(info.length > 0, (el) => el.child(v_flex().gap(0).children(info)))
-      .child(v_flex().id("description").gap(8)
-        .on_size_change((box, cx) => {
-          const width = box.width / (settings().zoom || 1);
-          if (Math.abs(width - this.textWidth) < 1) return;
-          this.textWidth = width;
-          cx.notify();
-        })
-        .child(section(drafted && !editing ? "Description · unsaved edit" : "Description", editing
-          ? h_flex().gap(6)
-            .child(button(t, "desc-cancel", "Cancel", true, (cx) => this.cancel(cx)))
-            .child(button(t, "desc-save", this.saving === "description" ? "Saving…" : "Save", !this.saving,
-              (cx) => this.apply({ attr: "description", value: this.description.value() }, cx), true))
-          : button(t, "desc-edit", drafted ? "Continue editing" : "Edit", !this.saving, (cx) => this.edit(descEntry, cx))))
-        .child(editing ? box(Textarea.new(this.description).w_full().text_size(13))
-          : value.description ? markdown(`desc-${x.key}`, value.description) : div().text_color(t.dim).child("No description")))
-      .when(!!attachments, (el) => el.child(attachments))
-      .when(!!relations, (el) => el.child(relations))
-      .when(!!watchers, (el) => el.child(watchers))
-      .child(v_flex().gap(12).pt(12).border_t(1).border_color(t.border)
-        .child(section(value.comments.length ? `${value.comments.length} comment${value.comments.length > 1 ? "s" : ""}` : "No comments"))
-        .children(value.comments.map((c, i) => v_flex().gap(4)
-          .child(h_flex().gap(8).text_size(12)
-            .child(div().font_weight(500).child(c.author))
-            .child(div().font_family(mono()).text_color(t.dim).child(when(c.at))))
-          .child(markdown(`c-${x.key}-${i}`, c.body))))
-        .child(box(Textarea.new(this.comment).w_full().text_size(13)))
-        .child(h_flex().justify_end()
-          .child(button(t, "comment", this.saving === "comment" ? "Saving…" : "Comment", ready,
-            (cx) => this.apply({ comment: this.comment.value().trim() }, cx), true))));
+    const work = redmine && this.work(t, x, heading, cx);
+    const links = [relations, watchers, attachments].filter(Boolean);
+    if (!rail) {
+      return root.child(v_flex().id("ticket-main").flex_1().min_h(0).overflow_y_scrollbar()
+        .child(v_flex().px(pad).pt(14).pb(18).gap(24).child(fieldsBlock).child(description).when(!!work, (el) => el.child(work)).children(links).child(activity)));
+    }
+    const rule = () => div().h(1).flex_none().bg(t.border);
+    return root.child(h_flex().flex_1().min_h(0).items_start()
+      .child(v_flex().id("ticket-main").flex_1().min_w(0).h_full().overflow_y_scrollbar()
+        .child(v_flex().px(24).pt(20).pb(28).gap(28).child(description).when(!!work, (el) => el.child(work)).child(activity)))
+      .child(v_flex().id("ticket-rail").w(244).flex_none().h_full().border_l(1).border_color(t.border).overflow_y_scrollbar()
+        .child(v_flex().p(14).pb(20).gap(14).child(fieldsBlock).children(links.flatMap((s) => [rule(), s])))));
   }
+}
+
+/** One of the tickets mod's icons, or pi-chat's (`PI`). */
+const ICON = (name) => `mods/tickets/icons/${name}.svg`;
+const PI = (name) => `mods/pi-chat/icons/${name}.svg`;
+
+/** A 28px icon button (24 when `small`), muted until pointed at; `on` fills it. A falsy `onClick` leaves it inert. */
+function iconButton(t, id, path, tip, onClick, on = false, small = false) {
+  return h_flex().id(id).size(small ? 24 : 28).flex_none().items_center().justify_center().rounded(small ? 6 : 7)
+    .text_color(on ? t.foreground : onClick ? t.muted : t.dim).when(on, (el) => el.bg(t.surface))
+    .when(!!onClick, (el) => el.cursor_pointer().hover((s) => s.bg(t.surface).text_color(t.foreground)).on_click((_e, cx) => onClick(cx)))
+    .tooltip(tip)
+    .child(svg(path).size(small ? 13 : 15));
+}
+
+/** A person's initials on a small tile. */
+function avatar(t, name, px) {
+  const words = String(name || "?").replace(/[^\p{L}\s-]/gu, "").trim().split(/[\s-]+/).filter(Boolean);
+  const initials = ((words[0]?.[0] || "?") + (words.length > 1 ? words[words.length - 1][0] : "")).toUpperCase();
+  return h_flex().size(px).flex_none().items_center().justify_center().rounded(6).bg(t.surface)
+    .text_size(px >= 22 ? 10 : 9.5).font_weight(600).text_color(t.muted).child(initials);
+}
+
+/** The box's Enter broke the line (and indented it) before its submit: takes that break back, as pi-chat's reply box does. */
+function unbreak(state) {
+  const text = state.value(), at = state.selected_range().start;
+  const br = text.lastIndexOf("\n", at - 1);
+  if (br >= 0 && !text.slice(br, at).trim()) state.set_value(text.slice(0, br) + text.slice(at));
+}
+
+/** A share in ten cells, as the chat's status bar draws usage. */
+function cells(t, percent) {
+  const used = Math.round(percent / 10);
+  return h_flex().gap(2).flex_none().children(Array.from({ length: 10 }, (_, i) => div().w(6).h(13).rounded(1.5).border(1)
+    .border_color(i < used ? mix(t.foreground, t.background, 0.14) : mix(t.border, t.input, 0.5))
+    .when(i < used, (el) => el.bg(mix(t.foreground, t.background, 0.14)))));
+}
+
+/** `a` mixed with `b`: 0 is all `a`, 1 is all `b`. Both "#rrggbb". */
+function mix(a, b, share) {
+  const channel = (hex, at) => parseInt(hex.slice(at, at + 2), 16);
+  const parts = [1, 3, 5].map((at) => Math.round(channel(a, at) * (1 - share) + channel(b, at) * share));
+  return `#${parts.map((part) => part.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** "17 Nov 11:58", the year added when it is not this one; `time` false: the day only. */
+function stamp(iso, time = true) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const p = (n) => String(n).padStart(2, "0");
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()];
+  const day = `${d.getDate()} ${month}${d.getFullYear() === new Date().getFullYear() ? "" : ` ${d.getFullYear()}`}`;
+  return time ? `${day} ${p(d.getHours())}:${p(d.getMinutes())}` : day;
 }
 
 /** The maximize button every side panel has (leo-tabs does the work). */
@@ -983,13 +1561,14 @@ function findNode(node, id) {
   return null;
 }
 
-/** A small button; `primary` is the solid one (the action a form exists for). */
-function button(t, id, text, enabled, onClick, primary = false) {
-  return h_flex().id(id).h(26).px(10).flex_none().items_center().rounded(6).border(1)
-    .border_color(primary && enabled ? t.solid : t.border)
-    .bg(primary && enabled ? t.solid : t.background)
-    .text_color(!enabled ? t.dim : primary ? t.solid_foreground : t.muted)
-    .when(enabled, (el) => el.cursor_pointer().hover((s) => (primary ? s : s.bg(t.raised).text_color(t.foreground)))
+/** A small button; `primary` is the accent one (the action a form exists for), `tall` the header's 30px one. */
+function button(t, id, text, enabled, onClick, primary = false, tall = false) {
+  return h_flex().id(id).h(tall ? 30 : 26).px(tall ? 12 : 10).flex_none().items_center().rounded(tall ? 8 : 6).border(1)
+    .when(tall, (el) => el.font_weight(500))
+    .border_color(primary && enabled ? t.accent : t.border)
+    .bg(primary && enabled ? t.accent : t.background)
+    .text_color(!enabled ? t.dim : primary ? t.accent_foreground : t.muted)
+    .when(enabled, (el) => el.cursor_pointer().hover((s) => (primary ? s.opacity(0.86) : s.bg(t.raised).text_color(t.foreground)))
       .on_click((_e, cx) => onClick(cx)))
     .child(text);
 }
@@ -1000,6 +1579,13 @@ function when(iso) {
   if (Number.isNaN(d.getTime())) return "";
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** A duration in seconds: "45s", "3m 05s", "1h 02m"; "" when not known. */
+function took(s) {
+  if (s == null) return "";
+  const p = (n) => String(n).padStart(2, "0");
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${p(s % 60)}s` : `${Math.floor(s / 3600)}h ${p(Math.floor(s / 60) % 60)}m`;
 }
 
 async function run(source, argv, parse) {

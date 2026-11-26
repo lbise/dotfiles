@@ -22,20 +22,24 @@ const PICTURE_H = 240;
 // works waits until Pi takes it (a steer): it says so until it reaches the conversation.
 // The pictures sent with it from here show under it (a click shows one full size);
 // any other picture it holds (sent from Pi's terminal, say) is only counted.
-function bubble(t, key, text, images, pictures, queued, pointer) {
+// A skill it invoked (`/skill:name`) leads it as a tag; `text` is then what followed.
+function bubble(t, key, text, skill, images, pictures, queued, pointer) {
   const unseen = images - pictures.length;
   const id = `pi-chat-user-${key}`;
+  const typed = skill ? `/skill:${skill}${text ? ` ${text}` : ""}` : text;
   // The copy button hangs in the right margin, level with the card's top, as an answer's does.
   return hoverArea(v_flex(), id, pointer)
     .relative()
     .w_full()
     .items_end()
     .pt(18)
-    .when(Boolean(text), (el) =>
+    .when(Boolean(typed), (el) =>
       el
         .child(
-          div()
+          v_flex()
             .max_w(560)
+            .gap(6)
+            .items_start()
             .px(14)
             .py(10)
             .rounded(14)
@@ -44,9 +48,10 @@ function bubble(t, key, text, images, pictures, queued, pointer) {
             .text_size(15)
             .line_height(1.5)
             .text_color(t.foreground)
-            .child(typedText(`${id}-text`, text)),
+            .when(Boolean(skill), (el) => el.child(skillTag(t, skill)))
+            .when(Boolean(text), (el) => el.child(typedText(`${id}-text`, text))),
         )
-        .child(div().absolute().top(18).right(-34).child(copyButton(t, id, text, pointer, "Copy your message"))),
+        .child(div().absolute().top(18).right(-34).child(copyButton(t, id, typed, pointer, "Copy your message"))),
     )
     .when(pictures.length > 0, (el) =>
       el.child(
@@ -96,6 +101,22 @@ function bubble(t, key, text, images, pictures, queued, pointer) {
           .child("Queued. Pi reads it once its running step ends."),
       ),
     );
+}
+
+function skillTag(t, skill) {
+  return h_flex()
+    .h(22)
+    .px(7)
+    .gap(5)
+    .items_center()
+    .rounded(5)
+    .bg(t.raised)
+    .text_color(t.foreground)
+    .font_family(mono())
+    .text_size(12.5)
+    .line_height(1)
+    .child(icon("skill", 13))
+    .child(div().child(monoLine(skill)));
 }
 
 // A line of text you may want to copy: an error, a note. Selectable, with a copy button at its end.
@@ -318,7 +339,7 @@ export function drawRow(item, ui) {
   const { t } = ui;
   const pointer = ui.chat.pointer;
   if (item.kind === "dismissed") return quiet(t, "You dismissed the questions.");
-  if (item.kind === "user") return bubble(t, item.key, item.text || (item.pictures && item.pictures.length ? "" : "Image"), item.images || 0, item.pictures || [], item.queued === true, pointer);
+  if (item.kind === "user") return bubble(t, item.key, item.text || (item.skill || (item.pictures && item.pictures.length) ? "" : "Image"), item.skill || null, item.images || 0, item.pictures || [], item.queued === true, pointer);
   if (item.kind === "work") return work(ui, item.turn);
   // An answer follows its turn's work line; one given without any work comes right after the message.
   if (item.kind === "answer") {

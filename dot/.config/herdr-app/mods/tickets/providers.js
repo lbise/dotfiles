@@ -6,14 +6,17 @@
 // Ticket: { key, source, id, ref, title, status, closed, rank, priority, project, updated, url }
 //   id is what the person reads ("#123", "repo#12"), ref what the commands need,
 //   rank where its status comes in the tracker's order (the board's columns).
-// Detail: { scope, form, info: [[name, text]], description, comments: [{ author, at, body }],
-//   attachments?, relations?, watchers?, me? } (a tracker without one leaves it out)
+// Detail: { scope, form, info: [[name, text]], description, comments: [{ author, at, body, replyTo? }],
+//   events?, attachments?, relations?, subtasks?, watchers?, me?, ticket? } (a tracker without one leaves it out)
+//   subtasks: [{ to, title, url }]; ticket: the list's fields of it (title, status, closed, priority, project, updated),
+//   for a ticket opened from a link that the list does not hold
+//   events: [{ author, at, text }]: what a journal changed, in words ("set Status New → In Progress")
 //   attachments: [{ id, name, size, author, at, description, url }]
 //   relations: [{ id, label, to, title, status, url }]; watchers: [{ id, name }]; me: my user id
 //   scope: what option lists depend on (Redmine's project); form: the attributes
 //   that can be changed, in order. One with place "status" or "title" is drawn in
 //   the header instead of the form.
-// Form entry: { attr, label, type, value, text, options?, nullable?, place? }
+// Form entry: { attr, label, type, value, text, options?, nullable?, place?, percent? }
 //   type: "select" (options inline, or listed by the provider's options command),
 //   "text" (one line), "long" (several lines), "number", "date", "id" (a ticket number),
 //   "lines" (one value per line).
@@ -37,7 +40,7 @@ const REDMINE_FORM = [
   { attr: "start_date", label: "Start date", type: "date", plain: "start_date", nullable: true, standard: true },
   { attr: "due_date", label: "Due date", type: "date", plain: "due_date", nullable: true, standard: true },
   { attr: "estimated_hours", label: "Estimated time", type: "number", plain: "estimated_hours", nullable: true, standard: true },
-  { attr: "done_ratio", label: "% Done", type: "select", options: DONE, of: (i) => ({ id: i.done_ratio ?? 0, name: `${i.done_ratio ?? 0} %` }), standard: true },
+  { attr: "done_ratio", label: "% Done", type: "select", options: DONE, percent: true, of: (i) => ({ id: i.done_ratio ?? 0, name: `${i.done_ratio ?? 0} %` }), standard: true },
   { attr: "is_private", label: "Private", type: "select", options: YES_NO, of: (i) => ({ id: !!i.is_private, name: i.is_private ? "Yes" : "No" }) },
 ];
 
@@ -109,7 +112,7 @@ export const PROVIDERS = {
         if (f.standard && enabled && !enabled.includes(f.attr)) continue;
         const now = f.of ? f.of(i) : i[f.plain] != null && { id: i[f.plain], name: String(i[f.plain]) };
         form.push({
-          attr: f.attr, label: f.label, type: f.type, nullable: !!f.nullable, ...(f.options && { options: f.options }),
+          attr: f.attr, label: f.label, type: f.type, nullable: !!f.nullable, ...(f.options && { options: f.options }), ...(f.percent && { percent: true }),
           value: now ? now.id : "", text: now ? now.name : "",
         });
       }
@@ -123,7 +126,6 @@ export const PROVIDERS = {
         ["Author", i.author?.name],
         ["Created", i.created_on],
         ["Closed", i.closed_on],
-        ...(i.children || []).map((c) => ["Subtask", `#${c.id} ${c.subject}`]),
       ];
       const relations = (i.relations || []).map((r) => {
         const mine = r.issue_id === i.id;
@@ -141,14 +143,30 @@ export const PROVIDERS = {
         form,
         info: info.filter(([, text]) => text),
         description: i.description || "",
-        comments: (i.journals || []).filter((j) => j.notes).map((j) => ({ author: j.user?.name || "", at: j.created_on, body: j.notes })),
+        comments: (i.journals || []).filter((j) => j.notes).map((j) => ({ author: j.user?.name || "", at: j.created_on, ...replyOf(j.notes) })),
+        events: (i.journals || []).filter((j) => j.details?.length).map((j) => ({ author: j.user?.name || "", at: j.created_on, text: changes(j.details, i) })),
         attachments: (i.attachments || []).map((a) => ({
           id: a.id, name: a.filename, size: a.filesize, author: a.author?.name || "", at: a.created_on, description: a.description || "",
           url: `${base}/attachments/${a.id}`,
         })),
         relations,
+        subtasks: (i.children || []).map((c) => ({ to: c.id, title: c.subject || "", url: `${base}/issues/${c.id}` })),
         watchers: (i.watchers || []).map((w) => ({ id: w.id, name: w.name })),
         me,
+        ticket: {
+          title: i.subject, status: i.status?.name || "", closed: !!i.status?.is_closed, priority: i.priority?.name || "",
+          project: i.project?.name || "", updated: i.updated_on,
+        },
+      };
+    },
+    /** A link to an issue of the same Redmine as `ticket`: that issue as a list ticket (its fields filled once read), else null. */
+    linked(url, ticket) {
+      const base = ticket.url.replace(/\/issues\/\d+$/, "");
+      const id = new RegExp(`^${escaped(base)}/issues/(\\d+)(?:[?#].*)?$`).exec(url)?.[1];
+      if (!id) return null;
+      return {
+        key: `${ticket.source}:${id}`, source: ticket.source, id: `#${id}`, ref: Number(id), title: "", status: "", closed: false,
+        rank: -1, priority: "", project: "", updated: "", url: `${base}/issues/${id}`,
       };
     },
   },
@@ -209,6 +227,65 @@ export const PROVIDERS = {
     },
   },
 };
+
+/**
+ * A Redmine reply opens by quoting the note it answers ("Ann wrote in #note-3:" and "> " lines), often a
+ * whole chain of them: { body } without the quote, and replyTo the person it answers.
+ */
+export function replyOf(notes) {
+  const text = notes.replace(/\r\n/g, "\n");
+  const m = /^(.+?) wrote(?: in #note-\d+)?:\n(?:>.*(?:\n|$))+/.exec(text);
+  return m ? { body: text.slice(m[0].length).trim(), replyTo: m[1] } : { body: notes };
+}
+
+// What a journal's details name: Redmine's attribute, and how to read its ids where the issue knows them.
+const ATTRS = { subject: "Subject", status_id: "Status", description: "Description", ...Object.fromEntries(REDMINE_FORM.map((f) => [f.attr, f.label])) };
+
+/** A journal's changes in words: "set Status New → In Progress", "added relation Blocks #9". */
+export function changes(details, i) {
+  const people = [i.author, i.assigned_to, ...(i.watchers || [])].filter(Boolean);
+  const names = {
+    ...Object.fromEntries(REDMINE_FORM.filter((f) => f.of && f.type === "select" && !f.options).map((f) => [f.attr, [f.of(i)]])),
+    status_id: [i.status, ...(i.allowed_statuses || [])],
+    assigned_to_id: people,
+  };
+  const plain = new Set(["start_date", "due_date", "estimated_hours", "parent_issue_id"]);
+  const read = (attr, v) => {
+    if (v === null || v === undefined || v === "") return "";
+    if (attr === "done_ratio") return `${v} %`;
+    if (plain.has(attr)) return attr === "parent_issue_id" ? `#${v}` : String(v);
+    return (names[attr] || []).find((o) => o && String(o.id) === String(v))?.name || null; // null: not known here
+  };
+  return details.map((d) => {
+    if (d.property === "relation") {
+      const type = RELATIONS.find((r) => r.id === d.name)?.name || d.name;
+      return d.new_value ? `added relation ${type} #${d.new_value}` : `removed relation ${type} #${d.old_value}`;
+    }
+    if (d.property === "attachment") return d.new_value ? `attached ${d.new_value}` : `removed ${d.old_value}`;
+    const label = d.property === "cf" ? (i.custom_fields || []).find((f) => String(f.id) === d.name)?.name || "a field" : ATTRS[d.name] || d.name;
+    if (d.name === "description") return "edited the description";
+    const [from, to] = d.property === "attr" && d.name !== "subject" ? [read(d.name, d.old_value), read(d.name, d.new_value)] : [null, null];
+    if (to === "" || (!d.new_value && d.old_value)) return `cleared ${label}`;
+    if (from && to) return `set ${label} ${from} → ${to}`;
+    if (to && from === "") return `set ${label} to ${to}`;
+    return !d.old_value ? `set ${label}` : `changed ${label}`;
+  }).join(", ");
+}
+
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The tracker's own issues as "#12" links: its URLs (`base`/issues/12) and a bare "#12", as the tracker
+ * itself links it. Links already written as Markdown, and code, stay.
+ */
+export function shortLinks(text, base) {
+  if (!base) return text;
+  const link = (_m, lead, id) => `${lead}[#${id}](${base}/issues/${id})`;
+  const full = new RegExp(`(^|[^(<\\[\\w/])${escaped(base)}/issues/(\\d+)(?![\\w/#?])`, "g");
+  const bare = /(^|[\s(,;])#(\d+)\b(?![\w-])/g;
+  return text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/)
+    .map((part, i) => (i % 2 ? part : part.replace(full, link).replace(bare, link))).join("");
+}
 
 // An image in a ticket's text: ![alt](src "title") or <img … src="src" …>.
 const IMAGE = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)|<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi;

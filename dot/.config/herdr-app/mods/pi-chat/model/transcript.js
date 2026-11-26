@@ -154,6 +154,18 @@ export function typedText(text) {
   return skill ? `/skill:${skill[1]}${rest ? ` ${rest}` : ""}` : text;
 }
 
+const TYPED_SKILL = /^\/skill:(\S+)(?:\s+([\s\S]*))?$/;
+
+/**
+ * A message as typed, split as the conversation holds it: `/skill:name rest` is skill `name` and text `rest`.
+ * @param {string} text
+ * @returns {{ skill: string|null, text: string }}
+ */
+export function splitSkill(text) {
+  const skill = TYPED_SKILL.exec(text);
+  return skill ? { skill: skill[1], text: (skill[2] || "").trim() } : { skill: null, text };
+}
+
 /**
  * @param {string|null} [cwd] Pi's working directory, in case the file's first line (which names it) is not read.
  * @returns {Transcript}

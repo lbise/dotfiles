@@ -1,5 +1,5 @@
 // Leo's sidebar: agents and spaces as cards, no machine groups (layouts/leo.json; the old lists are layouts/leo-classic.json).
-// One mod, three blocks: props.view "agents" (agents.js), "spaces" (spaces.js) or "footer" (footer.js),
+// One mod, four blocks: props.view "agents" (agents.js), "spaces" or "work" (spaces.js) or "footer" (footer.js),
 // and the Alt+A popup (jump.js) when opened as an overlay.
 // live.js reads the machines and each Pi's state for both.
 
@@ -21,7 +21,8 @@ export default class Sidebar extends View {
       this.part = new FooterView();
       return;
     }
-    this.part = props()?.view === "spaces" ? new SpacesView() : new AgentsView();
+    const view = props()?.view;
+    this.part = view === "spaces" || view === "work" ? new SpacesView(view === "work") : new AgentsView();
     // keys.json bindings "leo-sidebar.<command>"; each part takes its own.
     cx.spawn(async (cx) => {
       for (;;) {

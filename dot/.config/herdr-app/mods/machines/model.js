@@ -54,14 +54,28 @@ export function unpushed(repos) {
   });
 }
 
-/** Andromeda checkouts with tracked changes, which `c extract --force` would wipe: "rom 3, top 1" or "". */
-export function blockers(report) {
-  return (report.andromeda?.repos || []).filter((r) => r.changed).map((r) => `${r.name} ${r.changed}`).join(", ");
+/** Every andromeda checkout of a report; with several folders named "andromeda-2/rom". */
+export function checkouts(report) {
+  const folders = report.andromeda || [];
+  return folders.flatMap((a) => folders.length > 1 ? a.repos.map((r) => ({ ...r, name: `${a.name}/${r.name}` })) : a.repos);
+}
+
+/** Checkouts with tracked changes, which `c extract --force` would wipe: "rom 3, top 1" or "". */
+export function blockers(repos) {
+  return repos.filter((r) => r.changed).map((r) => `${r.name} ${r.changed}`).join(", ");
+}
+
+/** Why andromeda folder `a` can't be updated or switched now, or "". */
+export function refusal(a) {
+  const changes = blockers(a.repos);
+  // extract --force resets tracked changes; any extract under a running test breaks it.
+  // Someone else's run uses their own checkout; only mine would break under an extract.
+  return changes ? `Commit or stash first: ${changes}` : a.runs.some((r) => r.mine) ? "A test of yours is running" : "";
 }
 
 /** What only this machine keeps, besides tracked changes: "2 untracked · 5 stashes · 48 local-only commits" or "". */
 export function onlyHere(report) {
-  const repos = [...(report.andromeda?.repos || []), ...(report.dotfiles ? [report.dotfiles] : [])];
+  const repos = [...checkouts(report), ...(report.dotfiles ? [report.dotfiles] : [])];
   const sum = (key) => repos.reduce((n, r) => n + (r[key] || 0), 0);
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   return [

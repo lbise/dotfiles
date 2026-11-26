@@ -2,6 +2,7 @@
 // its work line, its answer and its changed files; a compaction running now, its line.
 
 import { isLive } from "./model/live.js";
+import { splitSkill } from "./model/transcript.js";
 
 /**
  * @param {import("./model/chat.js").Chat} chat
@@ -19,7 +20,7 @@ export function conversationRows(chat, sent, pictures = new Map()) {
   for (const turn of turns) {
     if (turn === sentBefore) rows.push(sentRow(sent, chat));
     if (turn.user && turn.user.dismissed) rows.push({ key: `${turn.key}:user`, kind: "dismissed", estimate: 30 });
-    else if (turn.user) rows.push({ key: `${turn.key}:user`, kind: "user", estimate: userEstimate(pictures.get(turn.key)), text: turn.user.text, images: turn.user.images.length, pictures: pictures.get(turn.key) || [], turn });
+    else if (turn.user) rows.push({ key: `${turn.key}:user`, kind: "user", estimate: userEstimate(pictures.get(turn.key)), text: turn.user.text, skill: turn.user.skill, images: turn.user.images.length, pictures: pictures.get(turn.key) || [], turn });
     const thought = turn.narration.some((part) => part.thought);
     if (turn.steps.length || turn.live || thought) rows.push({ key: `${turn.key}:work`, kind: "work", estimate: 44, turn });
     else for (const note of turn.notes) rows.push({ key: `${turn.key}:${note.key}`, kind: "note", estimate: 30, note });
@@ -39,5 +40,5 @@ export const SENT_KEY = "sent";
 
 // Sent while Pi works, a message waits for Pi to take it.
 function sentRow(sent, chat) {
-  return { key: SENT_KEY, kind: "user", estimate: userEstimate(sent.images), text: sent.text, images: sent.images.length, pictures: sent.images, queued: isLive(chat.state) };
+  return { key: SENT_KEY, kind: "user", estimate: userEstimate(sent.images), ...splitSkill(sent.text), images: sent.images.length, pictures: sent.images, queued: isLive(chat.state) };
 }

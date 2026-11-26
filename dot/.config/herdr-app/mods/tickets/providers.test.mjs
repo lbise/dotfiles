@@ -56,7 +56,15 @@ assert.deepEqual([entry("start_date").value, entry("due_date").value], ["2026-11
 assert.deepEqual([entry("done_ratio").value, entry("done_ratio").options.length], [30, 11]);
 assert.deepEqual([entry("is_private").value, entry("is_private").text], [false, "No"]);
 assert.deepEqual([entry("cf:12").type, entry("cf:12").value, entry("cf:14").type, entry("cf:14").value], ["long", "a\nb", "lines", "x\ny"]);
-assert.deepEqual(detail.info, [["Author", "Ann"], ["Created", "2026-10-01T00:00:00Z"], ["Subtask", "#8 Part"]]);
+assert.deepEqual(detail.info, [["Author", "Ann"], ["Created", "2026-10-01T00:00:00Z"]]);
+assert.deepEqual(detail.subtasks, [{ to: 8, title: "Part", url: "https://rm/redmine/issues/8" }]);
+assert.deepEqual([detail.ticket.title, detail.ticket.status, detail.ticket.project], ["Fix it", "New", "rom"]);
+// A link to the same Redmine opens here, as a list ticket; another site's does not.
+assert.deepEqual(redmine.linked("https://rm/redmine/issues/9#note-2", list[0]), {
+  key: "Work:9", source: "Work", id: "#9", ref: 9, title: "", status: "", closed: false, rank: -1, priority: "", project: "", updated: "",
+  url: "https://rm/redmine/issues/9",
+});
+assert.equal(redmine.linked("https://other/issues/9", list[0]), null);
 // A relation reads from this issue's side: #5 copied to #7 is "Copied from #5" here.
 assert.deepEqual(detail.relations, [
   { id: 1, label: "Blocks", to: 9, title: "Other", status: "New", url: "https://rm/redmine/issues/9" },
@@ -154,3 +162,29 @@ assert.deepEqual(
 );
 assert.deepEqual(inlineImages("no images"), [{ text: "no images" }]);
 console.log("ok");
+
+// A reply's quoted chain goes; the journal's changes read as words, with names where the issue knows them.
+{
+  const { replyOf, changes, shortLinks } = await import("./providers.js");
+  assert.deepEqual(replyOf("Ann wrote in #note-8:\r\n> Why?\r\n> > Because\r\n\r\nThat is why."), { body: "That is why.", replyTo: "Ann" });
+  assert.deepEqual(replyOf("Plain > text"), { body: "Plain > text" });
+  const i = {
+    status: { id: 2, name: "In Progress" }, allowed_statuses: [{ id: 1, name: "New" }], author: { id: 3, name: "Ann" }, assigned_to: { id: 4, name: "Bob" },
+    category: { id: 9, name: "Sonic" }, custom_fields: [{ id: 12, name: "PR" }],
+  };
+  assert.equal(changes([
+    { property: "attr", name: "status_id", old_value: "1", new_value: "2" },
+    { property: "attr", name: "assigned_to_id", old_value: "3", new_value: "4" },
+    { property: "attr", name: "category_id", old_value: "7", new_value: "8" },
+    { property: "attr", name: "due_date", old_value: null, new_value: "2026-12-01" },
+    { property: "attr", name: "category_id", old_value: "9", new_value: "" },
+    { property: "cf", name: "12", old_value: "", new_value: "https://x" },
+    { property: "relation", name: "blocks", old_value: null, new_value: "27" },
+    { property: "attachment", name: "5", old_value: null, new_value: "log.txt" },
+  ], i), "set Status New → In Progress, set Assignee Ann → Bob, changed Category, set Due date to 2026-12-01, cleared Category, "
+    + "set PR, added relation Blocks #27, attached log.txt");
+  assert.equal(shortLinks("see https://rm/issues/4, [x](https://rm/issues/3) <https://rm/issues/5> https://rm/issues/6#note-2", "https://rm"),
+    "see [#4](https://rm/issues/4), [x](https://rm/issues/3) <https://rm/issues/5> https://rm/issues/6#note-2");
+  assert.equal(shortLinks("Blocks #27, (#28) and #note-3, `#29` and C#30\n```\n#31\n```", "https://rm"),
+    "Blocks [#27](https://rm/issues/27), ([#28](https://rm/issues/28)) and #note-3, `#29` and C#30\n```\n#31\n```");
+}

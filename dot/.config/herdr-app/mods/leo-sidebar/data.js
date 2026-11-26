@@ -50,6 +50,9 @@ export function agentName(a, piTitle, tabNamed) {
   return telling ? live : a.space_name || prog || a.address;
 }
 
+/** A folder with its home as ~, as pi-chat shows it. */
+export const shortFolder = (cwd) => String(cwd || "").replace(/^(\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/, "~");
+
 const VERB = { look: "Reading", run: "Running", edit: "Editing" };
 
 /** The running step of a Pi turn as "Running" and its label, or null. */

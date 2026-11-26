@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { call, session, text } from "./fixture.js";
-import { appendLines, createTranscript, trail, typedText } from "./transcript.js";
+import { appendLines, createTranscript, splitSkill, trail, typedText } from "./transcript.js";
 
 function read(lines) {
   const transcript = createTranscript();
@@ -324,6 +324,12 @@ test("a skill's body (Pi's draft after a tree move) reads back as the command ty
   assert.equal(typedText('<skill name="tdd" location="/x/SKILL.md">\nbody\n</skill>\n\nadd the parser\n'), "/skill:tdd add the parser");
   assert.equal(typedText('<skill name="grilling" location="/x/SKILL.md">\nbody\n</skill>'), "/skill:grilling");
   assert.equal(typedText("plain"), "plain");
+});
+
+test("a message typed with a skill splits as the conversation holds it", () => {
+  assert.deepEqual(splitSkill("/skill:tdd add the parser\n"), { skill: "tdd", text: "add the parser" });
+  assert.deepEqual(splitSkill("/skill:grilling"), { skill: "grilling", text: "" });
+  assert.deepEqual(splitSkill("use /skill:tdd"), { skill: null, text: "use /skill:tdd" });
 });
 
 test("history that starts mid-way (a first read of the file's tail) still reads", () => {

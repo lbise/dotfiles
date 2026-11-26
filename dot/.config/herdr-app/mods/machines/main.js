@@ -4,8 +4,11 @@
 // name for it, shown small beside the hostname. The list's order is the panel's: drag a row, or J/K. The hardware comes from the
 // hostname (model.js hardware()); `gen`, the ASIC generation (TO4/TO5), is Leo's choice and
 // defaults to TO4. Each machine is matched to its Herdr machine by hostname (hc machine ls).
-// probe.py runs on each (python3 -c) on open, every few minutes and on Refresh: env, branches,
-// work only that machine has, runs in progress and the latest sanity run.
+// probe.py runs on each (python3 -c) on Refresh, else when its last probe is a few minutes old: per
+// andromeda folder (~/andromeda, ~/andromeda-2, ...) env, branches, runs and the latest sanity run; work
+// only that machine has, runs in progress and the andromeda journal. Probes go through shared
+// "machines.reports" ({ host: { at, report } | { at, error, report: the last one } }), so another mod's probe counts here and
+// the other way round. Shared "machines.hosts" is the list for other mods: [{ host, name (Herdr's), nick, gen }].
 // Add: a host Herdr has is just listed; otherwise a terminal runs `dotfiles-fleet add` (ssh key,
 // fleet host list, Herdr) on WSL (Windows) or here (Linux), and the panel waits for Herdr to have it.
 // The Add form also asks whether to install dotfiles (complete installer, sudo) and andromeda (which
@@ -14,26 +17,30 @@
 // Release: Herdr forgets the machine (hc machine rm) and the fleet list drops it; nothing on the
 // machine changes. Actions open a terminal tab on the machine so their output and prompts show:
 // dotfiles update (or every machine's at once, from the header), andromeda update (pull, extract, update) and env switch (extract --force to the
-// chosen gen). The andromeda ones wipe _obj, so they ask twice, and they are refused while a
-// checkout has tracked changes (extract --force resets them) or a run of mine is going.
+// chosen gen). The andromeda ones (and open) act on the chosen folder (details or f, when there are several).
+// They wipe _obj, so they ask twice, and they are refused while a checkout of that folder has tracked
+// changes (extract --force resets them) or a run of mine is going in it.
 // A side panel (layouts/leo.json's `machines` block), opened from the Machines button in the tab bar
 // or leo-tabs.machines, maximized with leo-tabs.max (mods/leo-tabs). Keyboard: see HELP.
 
 import { View, div, svg } from "gpui-kit";
 import { Input, InputState, ScrollHandle, h_flex, v_flex } from "gpui-base";
-import { appHome, checking, exec, hc, home, layout, settings, nextCommand, readTextFile, run, spaces, theme } from "herdr";
-import { GENS, bare, blockers, groups, hardware, onlyHere, sanityLine, short, target, unpushed } from "./model.js";
+import { appHome, checking, exec, hc, home, layout, settings, nextCommand, readTextFile, run, setShared, shared, spaces, theme } from "herdr";
+import { GENS, bare, blockers, checkouts, groups, hardware, onlyHere, refusal, sanityLine, short, target, unpushed } from "./model.js";
 
 const WORK = /[\\/]13lbise$/i.test(home());
 const WINDOWS = appHome().includes("\\");
 const mono = () => settings().font_family || "JetBrains Mono";
 const CLEAR = "#00000000";
 const ICONS = "mods/machines/icons";
-const POLL_MS = 3 * 60 * 1000;
+const POLL_MS = 3 * 60 * 1000; // a report this old is probed again
+const CHECK_MS = 60 * 1000; // how often reports are checked for that
+const REPORTS = "machines.reports";
+const HOSTS = "machines.hosts";
 const ADD_POLL_MS = 5000;
 const ADD_WAIT_MS = 10 * 60 * 1000;
 const TIMEOUT_MS = 60000;
-const HELP = ["j/k move", "J/K reorder", "enter open", "i details", "d dotfiles", "D dotfiles everywhere", "a andromeda", "s switch env", "t TO4/TO5",
+const HELP = ["j/k move", "J/K reorder", "enter open", "i details", "d dotfiles", "D dotfiles everywhere", "f andromeda folder", "a andromeda", "s switch env", "t TO4/TO5",
   "e nickname", "u set up", "n add", "w sanity report", "r refresh", "m maximize", "q close"];
 
 const quote = (s) => `'${s.replace(/'/g, "'\\''")}'`;
@@ -42,8 +49,8 @@ const setupFlags = (dotfiles, env) => [dotfiles && "--dotfiles", env && `--andro
 
 export default class Machines extends View {
   init(_props, cx) {
-    this.reports = {}; // host -> its last probe report
-    this.status = {}; // host -> { state: "loading" | "ok" | "error", error }
+    this.probing = new Set(); // hosts this copy is probing
+    this.folder = {}; // host -> the name of the andromeda folder its actions act on (default: the first)
     this.herdr = new Map(); // host -> { name, state } from hc machine ls
     this.fleet = undefined; // where dotfiles-fleet runs: WSL's machine name (Windows), null (here, Linux)
     this.adding = {}; // host -> when its dotfiles-fleet add started
@@ -85,16 +92,24 @@ export default class Machines extends View {
       this.script = await readTextFile(`${appHome()}/mods/machines/probe.py`);
       this.refresh(cx);
     });
-    cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
-    cx.timer.every(ADD_POLL_MS, (cx) => { if (Object.keys(this.adding).length) this.refresh(cx, true); });
+    cx.timer.every(CHECK_MS, (cx) => this.refresh(cx));
+    cx.timer.every(ADD_POLL_MS, (cx) => { if (Object.keys(this.adding).length) this.refresh(cx, { adds: true }); });
   }
 
   save() {
     localStorage.setItem("machines", JSON.stringify(this.list));
+    this.publish();
   }
 
-  /** The Herdr machines by hostname; `adds`: only look for machines being added. */
-  async refresh(cx, adds = false) {
+  /** Sets shared "machines.hosts" when it changed (setting it re-renders every mod). */
+  publish() {
+    const hosts = (this.list || []).map((e) => ({ host: e.host, name: this.herdr.get(e.host)?.name ?? null, nick: e.nick ?? null, gen: e.gen ?? null }));
+    if (JSON.stringify(hosts) !== JSON.stringify(shared(HOSTS))) setShared(HOSTS, hosts);
+  }
+
+  /** The Herdr machines by hostname, then probes the stale reports; `force`: every report;
+   *  `adds`: only look for machines being added. */
+  async refresh(cx, { force = false, adds = false } = {}) {
     if (!this.script || this.listing) return;
     this.listing = true;
     try {
@@ -104,15 +119,16 @@ export default class Machines extends View {
         this.herdr = new Map(all.map((m) => [m.host.toLowerCase(), { name: m.name, state: m.state }]));
         this.fleet = WINDOWS ? all.find((m) => /^wsl(\.exe)?\b/i.test(m.target || ""))?.name : null;
         if (this.list === null) this.migrate();
+        else this.publish();
       }
     } catch { /* keeps the last list; probes report unreachable machines */ }
     this.listing = false;
     if (this.list === null) return cx.notify();
     for (const [host, at] of Object.entries(this.adding)) {
-      if (this.herdr.has(host)) { delete this.adding[host]; this.probe(host, cx); }
+      if (this.herdr.has(host)) { delete this.adding[host]; this.probe(host, cx, true); }
       else if (Date.now() - at > ADD_WAIT_MS) delete this.adding[host];
     }
-    if (!adds) for (const { host } of this.list) this.probe(host, cx);
+    if (!adds) for (const { host } of this.list) this.probe(host, cx, force);
     cx.notify();
   }
 
@@ -127,27 +143,49 @@ export default class Machines extends View {
     localStorage.removeItem("known");
   }
 
-  probe(host, cx) {
+  /** Probes `host` when its shared report is stale (`force`: anyway) and shares what it found. */
+  probe(host, cx, force = false) {
     const m = this.herdr.get(host);
-    if (!m || this.status[host]?.state === "loading") return;
-    this.status[host] = { state: "loading" };
+    if (!m || this.probing.has(host) || (!force && Date.now() - (this.probed(host)?.at || 0) < POLL_MS)) return;
+    this.probing.add(host);
     cx.spawn(async (cx) => {
+      let found;
       try {
         const r = await exec("python3", ["-c", this.script], { on: m.name, timeout: TIMEOUT_MS });
         if (r.code !== 0) throw new Error((r.stderr || `exit ${r.code}`).trim().split("\n").pop());
         const report = JSON.parse(r.stdout);
-        this.reports[host] = report;
-        const entry = this.entry(host), env = report.andromeda?.env?.toUpperCase();
+        found = { at: Date.now(), report };
+        const entry = this.entry(host), env = report.andromeda[0]?.env?.toUpperCase();
         if (entry && !entry.gen && (env || hardware(host, report.asics))) {
           entry.gen = GENS.includes(env) ? env : GENS[0];
           this.save();
         }
-        this.status[host] = { state: "ok" };
       } catch (error) {
-        this.status[host] = { state: "error", error: String(error.message || error).split("\n")[0] };
+        // The last report stays, so an unreachable machine still shows what it held, and its journal is kept.
+        found = { at: Date.now(), error: String(error.message || error).split("\n")[0], report: this.probed(host)?.report };
       }
+      this.probing.delete(host);
+      setShared(REPORTS, { .../** @type {object} */ (shared(REPORTS) || {}), [host]: found });
       cx.notify();
     });
+  }
+
+  /** `host`'s latest probe, by any mod: { at, report } or { at, error }. */
+  probed(host) {
+    return /** @type {Record<string, any>} */ (shared(REPORTS) || {})[host];
+  }
+
+  /** The andromeda folder `host`'s actions act on: the one picked, else the first; undefined: none. */
+  chosen(host) {
+    const folders = this.probed(host)?.report?.andromeda || [];
+    return folders.find((a) => a.name === this.folder[host]) || folders[0];
+  }
+
+  /** Picks the next andromeda folder of `host`; a pending action's question is dropped. */
+  nextFolder(host, name) {
+    const folders = this.probed(host)?.report?.andromeda || [];
+    this.folder[host] = name || folders[(folders.indexOf(this.chosen(host)) + 1) % folders.length]?.name;
+    this.confirm = "";
   }
 
   entry(host) {
@@ -194,7 +232,7 @@ export default class Machines extends View {
   open(host) {
     const m = this.herdr.get(host);
     if (!m) return;
-    const folder = this.reports[host]?.andromeda?.path;
+    const folder = this.chosen(host)?.path;
     const on = spaces().filter((s) => s.machine === m.name);
     const space = (folder && on.find((s) => s.folder.startsWith(folder))) || on[0];
     if (space) run("space.select", { id: space.id });
@@ -269,7 +307,9 @@ export default class Machines extends View {
       }
       this.list = this.list.filter((e) => e.host !== host);
       this.save();
-      for (const map of [this.reports, this.status, this.errors, this.adding]) delete map[host];
+      // Its shared report stays: what it saw outlives the machine.
+      for (const map of [this.folder, this.errors, this.adding]) delete map[host];
+      this.probing.delete(host);
       this.details.delete(host);
       this.herdr.delete(host);
       this.releasing = "";
@@ -322,14 +362,10 @@ export default class Machines extends View {
 
   /** What can be done on `host`: `why` the andromeda ones can't, and the actions (buttons and keys). */
   plan(host) {
-    const report = this.reports[host], m = this.herdr.get(host);
-    if (!report || !m || this.status[host]?.state !== "ok") return null;
-    const a = report.andromeda, d = report.dotfiles;
-    // Someone else's run uses their own checkout; only mine would break under an extract.
-    const busy = report.runs.some((r) => r.mine);
-    const changes = blockers(report);
-    // extract --force resets tracked changes; any extract under a running test breaks it.
-    const why = changes ? `Commit or stash first: ${changes}` : busy ? "A test of yours is running" : "";
+    const probed = this.probed(host), report = probed?.report, m = this.herdr.get(host);
+    if (!report || !m || probed?.error) return null;
+    const a = this.chosen(host), d = report.dotfiles;
+    const why = a ? refusal(a) : "";
     const items = [
       { key: "open", icon: "terminal", tip: "Open its space", enabled: true, run: () => this.open(host) },
       { key: "dotfiles", icon: "home", enabled: !!d, attention: d?.behind > 0,
@@ -341,14 +377,15 @@ export default class Machines extends View {
     if (flags) items.push({ key: "setup", icon: "setup", enabled: this.fleet !== undefined, run: (cx) => this.setup(host, flags, cx),
       tip: `Set up: install ${[!d && "dotfiles (complete installer)", !a && gen && `andromeda ${gen}`].filter(Boolean).join(" and ")}` });
     if (!a) return { why: "", items };
+    const name = report.andromeda.length > 1 ? a.name : "andromeda";
     const andromeda = (key, icon, tip, title, script, extra) => ({ key, icon, tip, enabled: !why, confirm: true, ...extra,
       run: () => this.terminal(m.name, title, `cd ${quote(a.path)} && source sourceme && ${script}`, a.path) });
     const env = a.env && /^[\w.-]+$/.test(a.env) ? a.env : null;
-    if (env) items.push(andromeda("andromeda", "pull", `Update andromeda: pull, extract ${env}, update`, "andromeda update",
+    if (env) items.push(andromeda("andromeda", "pull", `Update ${name}: pull, extract ${env}, update`, `${name} update`,
       `git pull --rebase && python3 swcmp.py extract ${env} && python3 swcmp.py update`));
     if (gen && gen !== a.env) {
       const has = a.envs.includes(gen);
-      items.push(andromeda("switch", "switch", has ? `Switch andromeda to ${gen} (extract --force)` : `This andromeda has no ${gen} env`,
+      items.push(andromeda("switch", "switch", has ? `Switch ${name} to ${gen} (extract --force)` : `This ${name} has no ${gen} env`,
         `extract ${gen}`, `python3 swcmp.py extract ${gen} --force`, { enabled: !why && has, attention: true }));
     }
     return { why, items };
@@ -379,7 +416,7 @@ export default class Machines extends View {
       this.at = Math.max(0, Math.min(hosts.length - 1, this.at + (name === "j" || name === "down" ? 1 : -1)));
       this.scroll.scroll_to_item(this.at);
     } else if ((name === "J" || name === "K") && host) this.move(host, this.at + (name === "J" ? 1 : -1));
-    else if (name === "r") this.refresh(cx);
+    else if (name === "r") this.refresh(cx, { force: true });
     else if (name === "n") this.openForm();
     else if (name === "D") this.everyDotfiles().forEach((i) => i.run());
     else if (name === "m") run("leo-tabs.max");
@@ -393,7 +430,8 @@ export default class Machines extends View {
     } else if (name === "t") {
       const gen = this.entry(host).gen;
       this.setGen(host, GENS[(GENS.indexOf(gen) + 1) % GENS.length]);
-    } else if (name === "w" && this.reports[host]?.sanity?.url) cx.open_url(this.reports[host].sanity.url);
+    } else if (name === "f") this.nextFolder(host);
+    else if (name === "w" && this.chosen(host)?.sanity?.url) cx.open_url(this.chosen(host).sanity.url);
     else if (name === "d") this.press(host, item("dotfiles"), cx);
     else if (name === "a") this.press(host, item("andromeda"), cx);
     else if (name === "s") this.press(host, item("switch"), cx);
@@ -409,7 +447,7 @@ export default class Machines extends View {
     const hosts = this.hosts();
     const focused = this.handle.is_focused();
     this.at = Math.max(0, Math.min(this.at, hosts.length - 1));
-    const loading = this.listing || Object.values(this.status).some((s) => s.state === "loading");
+    const loading = this.listing || this.probing.size > 0;
     const everyDotfiles = this.everyDotfiles();
 
     const header = h_flex().items_center().gap(6)
@@ -421,7 +459,7 @@ export default class Machines extends View {
       .child(iconButton(t, "dotfiles-all", "home", everyDotfiles.length
         ? `Update dotfiles on ${everyDotfiles.length} machine${everyDotfiles.length > 1 ? "s" : ""} (D)` : "No machine can update dotfiles now",
         () => everyDotfiles.forEach((i) => i.run()), { enabled: everyDotfiles.length > 0, attention: everyDotfiles.some((i) => i.attention) }))
-      .child(iconButton(t, "refresh", "refresh", "Check every machine again (r)", (cx) => this.refresh(cx)))
+      .child(iconButton(t, "refresh", "refresh", "Check every machine again (r)", (cx) => this.refresh(cx, { force: true })))
       .child(maxButton(t));
 
     const empty = !hosts.length && !this.form;
@@ -490,13 +528,12 @@ export default class Machines extends View {
   }
 
   row(t, host, i, picked) {
-    const entry = this.entry(host), m = this.herdr.get(host), report = this.reports[host];
-    const status = this.status[host];
-    const offline = status?.state === "error";
-    const ok = status?.state === "ok" && !!report;
+    const entry = this.entry(host), m = this.herdr.get(host), probed = this.probed(host), report = probed?.report;
+    const offline = !!probed?.error;
+    const ok = !!report && !offline;
     const hw = hardware(host, report?.asics);
     const gen = entry.gen || (hw ? GENS[0] : null);
-    const a = report?.andromeda;
+    const folders = report?.andromeda || [], a = this.chosen(host);
     const open = this.details.has(host);
     const plan = ok ? this.plan(host) : null;
     const asking = plan?.items.find((item) => this.confirm === `${item.key}-${host}`);
@@ -504,17 +541,18 @@ export default class Machines extends View {
 
     // The second line: what it is, then the one thing worth knowing now.
     const what = [hw || "No hardware", (hw || a) && gen].filter(Boolean).join(" · ");
+    const where = folders.length > 1 ? `${a.name} ` : "";
     const muted = (s) => div().flex_none().text_color(t.muted).child(s);
     let news = null;
-    if (asking) news = div().text_color(t.ansi1).truncate().child(asking.key === "switch" ? `Switch to ${gen.toLowerCase()} wipes _obj · press again` : "Wipes _obj · press again");
+    if (asking) news = div().text_color(t.ansi1).truncate().child(asking.key === "switch" ? `Switch ${where}to ${gen.toLowerCase()} wipes _obj · press again` : "Wipes _obj · press again");
     else if (this.adding[host]) news = h_flex().gap(5).items_center().child(spinner(t)).child(muted("Adding to Herdr…"));
     else if (!m) news = div().text_color(t.ansi1).child("Not in Herdr");
     else if (offline) news = div().text_color(t.ansi1).truncate().child("Unreachable");
     else if (running.length) {
       const mine = running.some((r) => r.mine);
       news = h_flex().gap(5).items_center().min_w(0).child(spinner(t))
-        .child(div().truncate().text_color(t.muted).child(mine ? (report.sanity?.state === "running" ? "Sanity running" : "Running") : `${running[0].user} is testing`));
-    } else if (a && gen && a.env && gen.toLowerCase() !== a.env) news = div().text_color(t.foreground).child(`on ${a.env}`);
+        .child(div().truncate().text_color(t.muted).child(mine ? (folders.some((f) => f.sanity?.state === "running") ? "Sanity running" : "Running") : `${running[0].user} is testing`));
+    } else if (a && gen && a.env && gen.toLowerCase() !== a.env) news = div().text_color(t.foreground).child(`${where}on ${a.env}`);
 
     const head = h_flex().id(`row-${host}`).px(12).py(9).gap(10).items_center().cursor_pointer()
       .hover((s) => s.bg(t.hover))
@@ -555,53 +593,58 @@ export default class Machines extends View {
         cx.notify();
       })
       .child(head)
-      .when(open, (el) => el.child(this.detail(t, host, entry, hw, gen, plan)));
+      .when(open, (el) => el.child(this.detail(t, host, entry, hw, gen)));
   }
 
-  detail(t, host, entry, hw, gen, plan) {
-    const report = this.reports[host], m = this.herdr.get(host), status = this.status[host];
+  detail(t, host, entry, hw, gen) {
+    const probed = this.probed(host), report = probed?.report, m = this.herdr.get(host);
     const line = (label, ...content) => h_flex().gap(10).items_start()
       .child(div().w(76).flex_none().text_size(12).text_color(t.dim).child(label))
       .child(v_flex().flex_1().min_w(0).gap(2).children(content));
     const text = (s, color = t.muted) => div().text_size(12).text_color(color).whitespace_normal().child(s);
-    const mono = (s, color = t.muted) => div().font_family(mono()).text_size(12).text_color(color).truncate().child(s);
+    const code = (s, color = t.muted) => div().font_family(mono()).text_size(12).text_color(color).truncate().child(s);
     const out = [];
-    const a = report?.andromeda;
+    const folders = report?.andromeda || [], many = folders.length > 1;
 
     // The nickname is in the row's title; its field shows only while renaming (the button at the bottom).
     if (this.naming === host) out.push(line("Nickname", h_flex().h(26).px(8).items_center().rounded(7).border(1).border_color(t.input).bg(t.surface)
       .child(Input.new(this.nameField).w_full().text_size(12))));
 
     // A plain machine without andromeda picks one here to Set up.
-    if (hw || a || report) out.push(h_flex().gap(10).items_center()
+    if (hw || report) out.push(h_flex().gap(10).items_center()
       .child(div().w(76).flex_none().text_size(12).text_color(t.dim).child(hw ? "ASIC" : "Env"))
       .child(segmented(t, `gen-${host}`, GENS, gen, (g, cx) => { this.setGen(host, g); cx.notify(); })));
 
-    if (status?.state === "error") out.push(line("Error", text(status.error, t.ansi1)));
+    // The folder the row's andromeda actions act on.
+    if (many) out.push(h_flex().gap(10).items_center()
+      .child(div().w(76).flex_none().text_size(12).text_color(t.dim).child("Folder"))
+      .child(segmented(t, `folder-${host}`, folders.map((a) => a.name), this.chosen(host).name, (n, cx) => { this.nextFolder(host, n); cx.notify(); })));
+
+    if (probed?.error) out.push(line("Error", text(probed.error, t.ansi1)));
     if (report) {
-      if (!a) out.push(line("Andromeda", text("Not installed")));
-      else {
+      if (!folders.length) out.push(line("Andromeda", text("Not installed")));
+      for (const a of folders) {
         const all = groups(a.repos), work = all.filter((g) => !g.base), base = all.filter((g) => g.base);
-        const pushed = unpushed(a.repos);
-        out.push(line("Andromeda",
-          mono(a.env ? `env ${a.env}` : "nothing extracted", t.foreground),
+        const pushed = unpushed(a.repos), why = refusal(a);
+        out.push(line(many ? a.name : "Andromeda",
+          code(a.env ? `env ${a.env}` : "nothing extracted", t.foreground),
           ...work.map((g) => h_flex().gap(8).items_center().min_w(0)
-            .child(mono(g.branch, t.foreground)).child(div().flex_none().text_size(12).text_color(t.dim).child(g.names.join(" ")))),
-          ...(base.length ? [mono(base.map((g) => g.branch).filter((b, i, all) => all.indexOf(b) === i).join(" · "))] : []),
+            .child(code(g.branch, t.foreground)).child(div().flex_none().text_size(12).text_color(t.dim).child(g.names.join(" ")))),
+          ...(base.length ? [code(base.map((g) => g.branch).filter((b, i, all) => all.indexOf(b) === i).join(" · "))] : []),
           ...(pushed.length ? [text(`Not pushed: ${pushed.join(" · ")}`, t.foreground)] : []),
-          ...(plan?.why ? [text(plan.why)] : [])));
+          ...(why ? [text(why)] : [])));
       }
-      const changes = blockers(report), kept = onlyHere(report);
+      const changes = blockers(checkouts(report)), kept = onlyHere(report);
       if (changes || kept) out.push(line("Only here",
         ...(changes ? [text(`Uncommitted: ${changes}`, t.foreground)] : []), ...(kept ? [text(kept)] : [])));
-      const others = report.runs.filter((r) => !(r.mine && r.tool === "sanity")), sanity = report.sanity;
-      if (others.length || sanity) out.push(line("Tests",
+      const others = report.runs.filter((r) => !(r.mine && r.tool === "sanity")), tested = folders.filter((a) => a.sanity);
+      if (others.length || tested.length) out.push(line("Tests",
         ...others.map((r) => text(`${r.mine ? "" : `${r.user}: `}${r.tool}.py ${r.args}`, r.mine ? t.foreground : t.muted)),
-        ...(sanity ? [h_flex().gap(8).items_start().min_w(0)
+        ...tested.flatMap(({ name, sanity }) => [h_flex().gap(8).items_start().min_w(0)
           .child(div().flex_1().min_w(0).whitespace_normal().text_size(12).text_color(sanity.state === "running" ? t.foreground : t.muted)
-            .child(sanityLine(sanity)))
-          .when(!!sanity.url, (el) => el.child(textButton(t, `report-${host}`, "Report ↗", (cx) => cx.open_url(sanity.url))))] : []),
-        ...(sanity?.failed.length ? [text(`Failed: ${sanity.failed.join(", ")}`, t.ansi1)] : [])));
+            .child((many ? `${name} · ` : "") + sanityLine(sanity)))
+          .when(!!sanity.url, (el) => el.child(textButton(t, `report-${host}-${name}`, "Report ↗", (cx) => cx.open_url(sanity.url)))),
+          ...(sanity.failed.length ? [text(`Failed: ${sanity.failed.join(", ")}`, t.ansi1)] : [])])));
       // Up to date says nothing; the row's update button shows when it is behind.
       const d = report.dotfiles;
       if (d?.behind !== 0) out.push(line("Dotfiles", text(!d ? "Not installed" : d.behind ? `${d.behind} behind` : `On ${d.branch}, no upstream`,
@@ -613,7 +656,8 @@ export default class Machines extends View {
 
     // Release: what only this machine keeps stays there; say so before the second press.
     const asking = this.confirm === `release-${host}`;
-    const left = report ? [blockers(report) && `uncommitted ${blockers(report)}`, onlyHere(report)].filter(Boolean).join(" · ") : "";
+    const changes = report ? blockers(checkouts(report)) : "";
+    const left = report ? [changes && `uncommitted ${changes}`, onlyHere(report)].filter(Boolean).join(" · ") : "";
     out.push(h_flex().gap(10).items_center().pt(4)
       .child(div().flex_1().min_w(0).text_size(12).whitespace_normal().text_color(t.ansi1)
         .child(asking ? (left ? `Stays on the machine only: ${left}. Press again to release.` : "Press again to release.") : ""))

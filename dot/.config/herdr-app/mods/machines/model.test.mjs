@@ -1,6 +1,6 @@
 // node mods/machines/model.test.mjs
 import assert from "node:assert/strict";
-import { ago, bare, blockers, family, groups, hardware, onlyHere, sanityLine, short, target, unpushed } from "./model.js";
+import { ago, bare, blockers, checkouts, family, groups, hardware, onlyHere, refusal, sanityLine, short, target, unpushed } from "./model.js";
 
 assert.equal(short("ch03wxuboard310"), "uboard310");
 assert.equal(family("ch03wxuboard310"), "UBOARD3");
@@ -45,11 +45,22 @@ assert.deepEqual(groups(repos), [
 // A detached source component (hash) is not "not pushed"; binary clones are left out.
 assert.deepEqual(unpushed([...repos, repo("tx", "e08850a", { upstream: false })]), ["rom ↑2", "apps not pushed"]);
 
-const report = { andromeda: { repos }, dotfiles: repo("dotfiles", "master", { stashes: 1 }) };
-assert.equal(blockers(report), "rom 3");
-assert.equal(blockers({ andromeda: null }), "");
+const one = { name: "andromeda", repos, runs: [] };
+const report = { andromeda: [one], dotfiles: repo("dotfiles", "master", { stashes: 1 }) };
+assert.equal(blockers(checkouts(report)), "rom 3");
+assert.equal(blockers(checkouts({ andromeda: [] })), "");
 assert.equal(onlyHere(report), "1 untracked file · 3 stashes · 11 local-only commits");
-assert.equal(onlyHere({ andromeda: null, dotfiles: null }), "");
+assert.equal(onlyHere({ andromeda: [], dotfiles: null }), "");
+
+// Several folders: checkouts are named by folder; refusals are per folder.
+const mine = { tool: "sanity", mine: true }, theirs = { tool: "build", mine: false };
+const two = { name: "andromeda-2", repos: [repo("top", "master", { stashes: 1 })], runs: [mine] };
+const both = { andromeda: [one, two], dotfiles: null };
+assert.equal(blockers(checkouts(both)), "andromeda/rom 3");
+assert.equal(onlyHere(both), "1 untracked file · 3 stashes · 11 local-only commits");
+assert.equal(refusal(one), "Commit or stash first: rom 3");
+assert.equal(refusal(two), "A test of yours is running");
+assert.equal(refusal({ ...two, runs: [theirs] }), "");
 
 const now = 1_000_000_000_000; // ms
 assert.equal(ago(now / 1000 - 30, now), "now");
