@@ -6,14 +6,63 @@ check_tty_integrity() {
     fi
 }
 
+# The andromeda folder $PWD is in: ~/andromeda, ~/andromeda-2, ... (one per ticket in progress).
+andromeda_root() {
+    local d=$PWD
+    while [[ $d == $HOME/andromeda* ]]; do
+        [[ -f $d/sourceme ]] && { print -r -- $d; return 0; }
+        d=${d:h}
+    done
+    return 1
+}
+
+# Sources the folder's sourceme when entering it, or another andromeda folder: its aliases hold its path.
 check_andromeda_env() {
-    if [[ "$PWD" == "$HOME/andromeda" || "$PWD" == "$HOME/andromeda/"* ]]; then
-        if [[ -z "$ANDROMEDA_ROOT" ]] || ! alias b &>/dev/null; then
-            print -P "%F{yellow}[INFO]%f Running %F{cyan}sourceme%f to configure the environment."
-            _sourceme_dir="$PWD" && cd $ANDROMEDA_ROOT && source sourceme && cd "$_sourceme_dir"
-        fi
+    local root
+    root=$(andromeda_root) || return
+    if [[ "$ANDROMEDA_ROOT" != "$root" ]] || ! alias b &>/dev/null; then
+        print -P "%F{yellow}[INFO]%f Running %F{cyan}sourceme%f to configure the environment."
+        _sourceme_dir="$PWD" && cd "$root" && source sourceme && cd "$_sourceme_dir"
     fi
 }
+
+# A command that runs build.py or sanity.py (same rule as is_andromeda_run in .pi/agent/extensions/journal).
+is_andromeda_run() {
+    local s='[[:space:]]' w='[^[:space:]]' n=$'\n'
+    [[ $1 =~ "(^|[;&|($n]$s*)($w*/)?(build|sanity)\.py($s|[;&|)]|\$)" ]] ||
+        [[ $1 =~ "(^|$s|/)python[0-9.]*$s+(-$w*$s+)*($w*/)?(build|sanity)\.py($s|[;&|)]|\$)" ]]
+}
+
+# Journal of build.py/sanity.py runs, read by the Herdr app: ~/.local/state/andromeda-journal.jsonl.
+zmodload zsh/datetime
+journal_preexec() {
+    is_andromeda_run "$3" || return
+    _journal=("$3" "$PWD" "$(andromeda_root || print -r -- $ANDROMEDA_ROOT)" $EPOCHSECONDS)
+}
+
+journal_precmd() {
+    local code=$?
+    (( $#_journal )) || return
+    local j=("${_journal[@]}")
+    _journal=()
+    python3 -c '
+import json, os, socket, subprocess, sys, time
+cmd, cwd, root, start, code = sys.argv[1:]
+def branch(d):
+    try: return subprocess.run(["git", "-C", d, "symbolic-ref", "--short", "-q", "HEAD"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception: return ""
+now = int(time.time())
+e = {"t": now, "kind": "run", "host": socket.gethostname().split(".")[0], "root": root, "cwd": cwd,
+     "branch": branch(cwd), "rom_branch": root and branch(root + "/rom"), "cmd": cmd, "code": int(code), "secs": now - int(start)}
+d = os.path.expanduser("~/.local/state")
+os.makedirs(d, exist_ok=True)
+with open(d + "/andromeda-journal.jsonl", "a") as f:
+    f.write(json.dumps({k: v for k, v in e.items() if v != ""}) + "\n")
+' "${j[@]}" $code &>/dev/null &!
+}
+
+add-zsh-hook preexec journal_preexec
+add-zsh-hook precmd journal_precmd
 
 work_precmd() {
     if [[ -n "$TMUX" ]]; then
