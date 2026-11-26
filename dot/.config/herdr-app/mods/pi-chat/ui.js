@@ -3,12 +3,9 @@
 import { svg } from "gpui-kit";
 import { settings } from "herdr";
 
-/** The font for figures. */
-export const MONO = "Geist Mono";
-
-/** The font for code: the terminals' own. */
-export function codeFont() {
-  return settings().font_family || MONO;
+/** The font for figures and code: the terminals' own (Settings > Look > Terminal font). */
+export function mono() {
+  return settings().font_family || "JetBrains Mono";
 }
 
 /** One of the mod's icons, in the surrounding text colour. */

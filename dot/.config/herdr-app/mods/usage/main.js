@@ -15,12 +15,12 @@ import { ScrollHandle, h_flex, v_flex } from "gpui-base";
 import { appHome, exec, layout, machines, nextCommand, readTextFile, run, settings, theme } from "herdr";
 import { usageChart, seriesColor } from "./chart.js";
 import {
-  CREDIT_USD, GROUPS, LOCAL, OTHER, RANGES, billing, breakdownOf, formatBucket, formatCost, formatSpan, formatTokens, since, summarize,
+  CREDIT_USD, GROUPS, LOCAL, OTHER, RANGES, billing, formatBucket, formatCost, formatSpan, formatTokens, since, summarize,
   onOf, toRecords, tokens,
 } from "./model.js";
 import { loadSubs, subsView } from "./subs-view.js";
 
-const MONO = "Geist Mono";
+const mono = () => settings().font_family || "JetBrains Mono";
 const TIMEOUT_MS = 120000;
 const COLUMNS = [
   ["messages", "Msgs"],
@@ -214,7 +214,7 @@ class Report {
         .cursor_pointer().hover((s) => s.bg(t.raised))
         .on_click((e, cx) => this.flip(this.off, key, cx, e.modifiers.control && chipRows[key[0]]))
         .child(label)
-        .when(figure !== null, (el) => el.child(div().font_family(MONO).text_size(12).text_color(on ? t.muted : t.dim).child(figure)))
+        .when(figure !== null, (el) => el.child(div().font_family(mono()).text_size(12).text_color(on ? t.muted : t.dim).child(figure)))
         .when(!!extra, (el) => el.child(extra));
     };
 
@@ -230,8 +230,7 @@ class Report {
     const providerChip = (p) => {
       const kind = billing(p.name);
       const figure = kind === "credits" ? `${formatCost(p.cost)} · ${formatTokens(p.credits)} cr` : formatCost(p.cost);
-      const tag = div().text_size(11).text_color(t.dim).child(kind === "subscription" ? "sub" : kind === "credits" ? "credits" : "metered");
-      return chip(p.key, p.name, figure, tag);
+      return chip(p.key, p.name, figure).tooltip(kind === "subscription" ? "Subscription: API value, already paid" : kind === "credits" ? "Billed in Copilot credits" : "Metered");
     };
 
     const label = (text) => div().when(narrow, (el) => el.w_full()).when(!narrow, (el) => el.w(76)).flex_none().text_size(12).text_color(t.muted).child(text);
@@ -239,11 +238,11 @@ class Report {
     const stat = (name, value, note) =>
       v_flex().gap(2).flex_none()
         .child(div().text_size(12).text_color(t.muted).child(name))
-        .child(div().font_family(MONO).text_size(18).text_color(t.foreground).child(value))
-        .child(div().font_family(MONO).text_size(11).text_color(t.dim).child(note || " "));
+        .child(div().font_family(mono()).text_size(18).text_color(t.foreground).child(value))
+        .when(!!note, (el) => el.child(div().font_family(mono()).text_size(11).text_color(t.dim).child(note)));
 
     const columns = narrow ? NARROW_COLUMNS : COLUMNS;
-    const cell = (text, color) => h_flex().w(narrow ? NARROW_COLUMN_WIDTH : COLUMN_WIDTH).flex_none().justify_end().font_family(MONO).text_size(12).text_color(color).child(text);
+    const cell = (text, color) => h_flex().w(narrow ? NARROW_COLUMN_WIDTH : COLUMN_WIDTH).flex_none().justify_end().font_family(mono()).text_size(12).text_color(color).child(text);
     const figures = (g) => columns.map(([key]) => (key === "cost" ? formatCost(g.cost) : formatTokens(key === "tokens" ? tokens(g) : g[key])));
     const nameCell = (g, color, dot) => h_flex().flex_1().min_w(0).gap(8).items_center()
       .child(div().size(8).rounded(2).flex_none().when(!!dot, (el) => el.bg(dot)))
@@ -271,15 +270,14 @@ class Report {
     }
 
     const groupLabel = GROUPS.find(([key]) => key === this.group)[1].toLowerCase();
-    const breakdownLabel = GROUPS.find(([key]) => key === breakdownOf(this.group))[1].toLowerCase();
     const total = sum.total;
 
     const bucketChip = h_flex().id("bucket-clear").h(24).px(8).gap(6).flex_none().items_center().rounded(6)
       .bg(t.surface).cursor_pointer().hover((s) => s.bg(t.raised))
       .on_click((_e, cx) => this.set("bucket", "", cx))
-      .child(div().font_family(MONO).text_size(12).child(formatBucket(this.bucket, sum.chart.weekly)))
+      .child(div().font_family(mono()).text_size(12).child(formatBucket(this.bucket, sum.chart.weekly)))
       .child(div().text_color(t.muted).child("×"));
-    const span = div().pr(4).font_family(MONO).text_size(12).text_color(t.muted).child(formatSpan(sum.span));
+    const span = div().pr(4).font_family(mono()).text_size(12).text_color(t.muted).child(formatSpan(sum.span));
     const refresh = h_flex().id("refresh").h(26).px(narrow ? 6 : 10).flex_none().items_center().rounded(6).border(1).border_color(t.border)
       .text_color(loading ? t.dim : t.muted).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
       .on_click((_e, cx) => { if (!loading) (history ? this.refresh(cx) : this.refreshSubs(cx)); })
@@ -294,7 +292,6 @@ class Report {
           .child(maxButton(t)))
         .when(history, (el) => el.child(h_flex().items_center().gap(6).flex_wrap()
           .child(segments("range", RANGES, this.range, "range").flex_wrap())
-          .child(span)
           .when(!!this.bucket, (el) => el.child(bucketChip))))
       : h_flex().items_center().gap(8)
         .child(div().font_semibold().pr(6).child("Usage"))
@@ -321,8 +318,8 @@ class Report {
         .when(!sum.providers.length, (el) => el.child(div().text_color(t.muted).child(loading ? "Loading…" : "No usage in this range")))))
       .when(history, (el) => el.child(v_flex().id("usage-body").flex_1().min_h(0).gap(14).overflow_y_scrollbar().track_scroll(this.scroll)
         .child(h_flex().flex_wrap().gap_x(narrow ? 24 : 32).gap_y(10)
-          .child(stat("Billed", formatCost(total.billed), total.credits ? `${formatTokens(total.credits)} Copilot credits` : ""))
-          .child(stat("Subscriptions", formatCost(total.subscription), "API value, already paid"))
+          .child(stat("Billed", formatCost(total.billed), total.credits ? `${formatTokens(total.credits)} cr` : ""))
+          .child(stat("Subscriptions", formatCost(total.subscription)).id("stat-subs").tooltip("API value, already paid"))
           .child(stat("Input", formatTokens(total.input)))
           .child(stat("Cached input", formatTokens(total.cacheRead)))
           .child(stat("Cache write", formatTokens(total.cacheWrite)))
@@ -340,9 +337,7 @@ class Report {
         .child(card()
           .child(h_flex().min_h(40).px(10).py(7).gap(8).items_center().flex_wrap().border_b(1).border_color(t.border)
             .child(div().text_size(12).text_color(t.muted).child("Group by"))
-            .child(segments("group", GROUPS, this.group, "group").flex_wrap())
-            .when(!narrow, (el) => el.child(div().flex_1())
-              .child(div().text_size(12).text_color(t.dim).child(`Click a row for its ${breakdownLabel}s`))))
+            .child(segments("group", GROUPS, this.group, "group").flex_wrap()))
           .child(h_flex().h(30).flex_none().items_center().px(10).border_b(1).border_color(t.border)
             .child(div().w(14).flex_none())
             .child(div().flex_1().min_w(0).text_size(12).text_color(t.muted).child(GROUPS.find(([key]) => key === this.group)[1]))
@@ -356,7 +351,7 @@ class Report {
     if (Object.values(this.results).some((r) => r.state === "loading")) return {};
     const from = since("month");
     const usd = records.reduce((sum, r) => (r.provider === "github-copilot" && r.day >= from ? sum + r.cost : sum), 0);
-    return { "github-copilot": `Pi logged ${formatTokens(usd / CREDIT_USD)} credits (${formatCost(usd)}) since ${formatBucket(from, false)}, on every machine` };
+    return { "github-copilot": `Pi, every machine: ${formatTokens(usd / CREDIT_USD)} cr (${formatCost(usd)}) this month` };
   }
 }
 

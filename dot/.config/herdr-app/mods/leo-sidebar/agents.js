@@ -8,7 +8,7 @@ import { agents, panes, run, setAgentOrder, setShared, shared, spaces, theme } f
 import { SECTION, agentName, ago, current, ordered, span } from "./data.js";
 import { ORDER, jumping } from "./jump.js";
 import { hiddenMachines, machineOf, piStale, piState, stateOf } from "./live.js";
-import { MONO, agentTile, alertStrip, card, cells, machineTag } from "./ui.js";
+import { mono, agentTile, alertStrip, card, cells, machineTag } from "./ui.js";
 
 export class AgentsView {
   constructor() {
@@ -65,7 +65,7 @@ export class AgentsView {
         items.push(h_flex().id(`sec-${a.status}`).flex_none().pt(i ? 10 : 2).pb(1).px(2).gap(7).items_center().text_size(12).font_medium()
           .text_color(a.status === "blocked" ? t.blocked : t.muted)
           .child(SECTION[a.status] ?? a.status)
-          .child(div().font_family(MONO).text_size(11).text_color(t.dim).child(String(count))));
+          .child(div().font_family(mono()).text_size(11).text_color(t.dim).child(String(count))));
       }
       items.push(this.card(t, a, now, named, branches, numbered && i < 9 ? i + 1 : null));
     }
@@ -87,7 +87,7 @@ export class AgentsView {
     const since = this.since(a);
     const working = a.status === "working";
     const running = working && turn && turn.endedAt == null;
-    const muted = (size) => div().font_family(MONO).text_size(size).text_color(t.muted);
+    const muted = (size) => div().font_family(mono()).text_size(size).text_color(t.muted);
 
     // Every card: name and machine, the branch under them (a working agent's
     // cells and clock at its end). Needs you and Done add a line below.

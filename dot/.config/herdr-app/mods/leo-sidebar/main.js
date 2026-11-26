@@ -1,11 +1,12 @@
 // Leo's sidebar: agents and spaces as cards, no machine groups (layouts/leo.json; the old lists are layouts/leo-classic.json).
-// One mod, two blocks: props.view "agents" (agents.js) or "spaces" (spaces.js),
+// One mod, three blocks: props.view "agents" (agents.js), "spaces" (spaces.js) or "footer" (footer.js),
 // and the Alt+A popup (jump.js) when opened as an overlay.
 // live.js reads the machines and each Pi's state for both.
 
 import { View } from "gpui-kit";
 import { nextCommand, props } from "herdr";
 import { AgentsView } from "./agents.js";
+import { FooterView } from "./footer.js";
 import { JumpView } from "./jump.js";
 import { SpacesView } from "./spaces.js";
 import { poll } from "./live.js";
@@ -14,6 +15,10 @@ export default class Sidebar extends View {
   init(_props, cx) {
     if (props()?.overlay) {
       this.part = new JumpView(cx);
+      return;
+    }
+    if (props()?.view === "footer") {
+      this.part = new FooterView();
       return;
     }
     this.part = props()?.view === "spaces" ? new SpacesView() : new AgentsView();

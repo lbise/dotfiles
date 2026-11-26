@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { call, session, text } from "./fixture.js";
-import { appendLines, createTranscript, trail } from "./transcript.js";
+import { appendLines, createTranscript, trail, typedText } from "./transcript.js";
 
 function read(lines) {
   const transcript = createTranscript();
@@ -318,6 +318,12 @@ test("a skill invocation shows as the skill's name and what the user typed", () 
     ["grilling", ""],
     [null, "plain string content"],
   ]);
+});
+
+test("a skill's body (Pi's draft after a tree move) reads back as the command typed", () => {
+  assert.equal(typedText('<skill name="tdd" location="/x/SKILL.md">\nbody\n</skill>\n\nadd the parser\n'), "/skill:tdd add the parser");
+  assert.equal(typedText('<skill name="grilling" location="/x/SKILL.md">\nbody\n</skill>'), "/skill:grilling");
+  assert.equal(typedText("plain"), "plain");
 });
 
 test("history that starts mid-way (a first read of the file's tail) still reads", () => {

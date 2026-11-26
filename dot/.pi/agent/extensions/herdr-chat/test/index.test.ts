@@ -125,7 +125,7 @@ function setup({ hasUI = true } = {}) {
   };
 
   const saved: (string[] | undefined)[] = [];
-  activate(pi as any, dir, sessions, async (_cwd, patterns) => void saved.push(patterns));
+  activate(pi as any, dir, sessions, async (_cwd, patterns) => void saved.push(patterns), async () => () => "device-1");
   const emit = (name: string, event: any = {}) => handlers.get(name)!(event, ctx);
   cleanups.push(() => emit("session_shutdown"));
   const state = () => JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
@@ -375,6 +375,30 @@ test("ask_user shows the question in the state and takes the answer from the inb
   });
   assert.equal(h.prompts[0].signal!.aborted, true);
   assert.equal((await until(() => h.state().ask === null && h.state(), "ask cleared")).status, "idle");
+});
+
+test("login runs from the inbox, its prompts asked as asks the chat answers", async () => {
+  const h = setup();
+  const logins: unknown[] = [];
+  (h.ctx.modelRegistry as any).runtime = {
+    getProviders: () => [{ id: "github-copilot", name: "GitHub Copilot", auth: { oauth: {} } }],
+    getProviderAuthStatus: () => ({ configured: false }),
+    login: async (id: string, type: string, interaction: any, options: any) => {
+      logins.push([id, type, await interaction.prompt({ type: "text", message: "Enterprise domain" }), options.getDeviceId()]);
+    },
+  };
+  await h.emit("session_start");
+  h.send({ type: "login", provider: "copilot" });
+  const ask = await until(() => h.state().ask, "login question");
+  assert.equal(ask.questions[0].question, "Enterprise domain");
+  h.send({ type: "answer", id: ask.id, value: [{ selected: [], text: "acme.ghe.com" }] });
+  const done = await until(() => h.state().ask?.questions[0].question === "Logged in to GitHub Copilot" && h.state().ask, "logged in");
+  assert.deepEqual(logins, [["github-copilot", "oauth", "acme.ghe.com", "device-1"]]);
+  h.send({ type: "answer", id: done.id, value: [{ selected: ["OK"], text: "" }] });
+  await until(() => h.state().ask === null, "closed");
+
+  h.send({ type: "login", provider: "nope" });
+  await until(() => h.state().error === 'login: no provider matches "nope"', "no provider");
 });
 
 test("usage entries keep their label, percent and time left", async () => {

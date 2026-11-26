@@ -47,6 +47,7 @@ for (const argv of inboxArgvs(id, { type: "prompt", text })) {
 | | `utf8Length`, `utf8Bytes`, `base64` | Hand-written, for the engine that has none. |
 | `transcript.js` | `createTranscript(cwd?)` | An empty transcript. |
 | | `appendLines(transcript, lines)` | Feeds session-file lines; `transcript.turns` is the active branch. |
+| | `typedText(text)` | A message as typed: a skill's expanded body back to `/skill:name rest`. |
 | | `trail(turn)` | The turn's steps, narration and notes in order, for the opened view. |
 | | `newTurn(key, user)` | An empty turn. |
 | | `moveLeaf(transcript, id)` | Makes `id` the end of the active branch (null: empty); false when that entry was not read. |
@@ -65,8 +66,8 @@ for (const argv of inboxArgvs(id, { type: "prompt", text })) {
 | | `formatAge(ms, now)` | `now`, `5m ago`, `3h ago`, `2d ago`. |
 | `lists.js` | `parseSessions`, `parseTree`, `parseModels`, `parseCommands` | `sessions.json`, `tree.json` (your messages, indented under forks, `current` where Pi is), `models.json`, `commands.json`; null when not version 1. |
 | | `slashItems(query, commands)` | The slash menu: session commands first, then by how well the name matches. |
-| | `sessionCommand(text)` | `"/compact keep tests"` to `{ action, instructions }`, else null. |
-| | `matches(query, fields)`, `SESSION_COMMANDS` | The pickers' filter; the four commands the chat runs itself. |
+| | `sessionCommand(text)` | `"/compact keep tests"`, `"/login copilot"` to `{ action, instructions }`, else null. |
+| | `matches(query, fields)`, `SESSION_COMMANDS` | The pickers' filter; the commands the chat runs itself. |
 | `settings.js` | `chatSettings(stored)` | Valid `{ accent, ground, activity, width }`; bad fields take their default. |
 | | `parseAccent(value)` | A preset's name or `#rrggbb` to `"#RRGGBB"`, else `null`. |
 | | `ACCENTS`, `GROUNDS`, `ACTIVITIES`, `WIDTHS`, `DEFAULT_SETTINGS` | What the settings may be. |

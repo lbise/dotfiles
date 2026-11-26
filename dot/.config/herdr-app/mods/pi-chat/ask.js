@@ -7,7 +7,7 @@
 
 import { div } from "gpui-kit";
 import { Input, InputState, TextView, h_flex, v_flex } from "gpui-base";
-import { MONO, icon } from "./ui.js";
+import { mono, icon } from "./ui.js";
 
 /**
  * @typedef {{ label: string, description?: string, recommended?: boolean }} Option
@@ -72,9 +72,9 @@ export class AskCard {
     this.keys.focus();
   }
 
-  /** One question with one choice: a press answers. */
+  /** One question with one choice: a press answers. Without options (a login's code or key) it needs Answer. */
   quick() {
-    return this.questions.length === 1 && !this.questions[0].multi;
+    return this.questions.length === 1 && !this.questions[0].multi && this.questions[0].options.length > 0;
   }
 
   /** One `{ selected, text }` per question, labels in option order. */
@@ -153,7 +153,7 @@ export class AskCard {
           .justify_center()
           .rounded(5)
           .bg(on ? t.accent : t.surface)
-          .font_family(MONO)
+          .font_family(mono())
           .text_size(12)
           .text_color(on ? t.accent_foreground : t.muted)
           .child(on ? icon("check", 13) : at === this.at && index < 9 ? String(index + 1) : ""),

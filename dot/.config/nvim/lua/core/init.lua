@@ -1,8 +1,3 @@
-local load_colorscheme = function()
-    local colorscheme = require('core.settings').colorscheme
-    vim.cmd.colorscheme(colorscheme)
-end
-
 local setup = function()
     require('core.tools')
     require('core.tmux').setup()
@@ -16,7 +11,7 @@ local setup = function()
 
     require('core.mappings')
 
-    load_colorscheme()
+    require('core.theme').apply()
 end
 
 setup()

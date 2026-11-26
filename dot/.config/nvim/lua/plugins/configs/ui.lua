@@ -61,15 +61,19 @@ local config = {
 				on_colors = function(colors)
 					-- Make comments brighter
 					colors.comment = "#67719f"
+					-- A Herdr theme that borrows Tokyo Night's syntax colours (core/theme.lua)
+					for key, value in pairs(vim.g.leo_theme_colors or {}) do
+						colors[key] = value
+					end
 				end,
 				on_highlights = function(hl, colors)
 					-- Make linenumbers brighter
 					hl.LineNr = {
 						fg = "#67719f",
-						bg = "#292e42",
+						bg = colors.bg_highlight,
 					}
 					hl.ColorColumn = {
-						bg = "#1d202f",
+						bg = colors.bg_dark,
 					}
 				end,
 			})
@@ -81,7 +85,7 @@ local config = {
 		opts = {
 			options = {
 				icons_enabled = true,
-				theme = require("core.settings").colorscheme,
+				theme = "auto", -- follows the scheme core/theme.lua picks
 				--section_separators = { left = '', right = '' },
 				--component_separators = { left = '', right = '' }
 				--component_separators = "|",

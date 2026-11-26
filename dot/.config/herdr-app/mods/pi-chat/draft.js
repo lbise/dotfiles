@@ -4,11 +4,16 @@
 // typing is never replaced, and a draft Pi did not take stays here.
 
 import { feedFor, sendCommand } from "./feeds.js";
+import { typedText } from "./model/transcript.js";
 
 // Pi notices typing within a second: until then a fresher draft may still come in.
 // The chat does not read while hidden, so the first read after arrival may also
 // bring one (the draft the reply box handed Pi on leaving), however late it comes.
 const SETTLE = 1500;
+
+// After a tree move Pi's draft is the message as stored: a skill's whole body. The reply box
+// takes it as typed, so sending runs the skill again and the conversation shows what was sent.
+const piDraft = (state) => typedText((state && state.draft) || "");
 
 export class SharedDraft {
   /** @param {import("./composer.js").Composer} composer */
@@ -21,7 +26,7 @@ export class SharedDraft {
   /** The chat shows this Pi now: the reply box takes its draft. */
   arrive(pi) {
     const state = feedFor(pi).chat.state;
-    const text = this.kept.has(pi.key) ? this.kept.get(pi.key) : (state && state.draft) || "";
+    const text = this.kept.has(pi.key) ? this.kept.get(pi.key) : piDraft(state);
     this.composer.set(text);
     this.took = { key: pi.key, text, until: Date.now() + SETTLE, read: false };
   }
@@ -32,7 +37,7 @@ export class SharedDraft {
     const state = feedFor(pi).chat.state;
     if (!took || took.key !== pi.key || (took.read && Date.now() > took.until) || !state || this.kept.has(pi.key)) return;
     took.read = true;
-    const draft = state.draft || "";
+    const draft = piDraft(state);
     if (draft === took.text || this.composer.text() !== took.text) return;
     this.composer.set(draft);
     took.text = draft;

@@ -3,9 +3,10 @@
 
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
+import { settings } from "herdr";
 import { machineLabel } from "./data.js";
 
-export const MONO = "Geist Mono";
+export const mono = () => settings().font_family || "JetBrains Mono";
 
 export const chrome = (name, size = 13) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 export const icon = (name, size = 13) => svg(`mods/leo-sidebar/${name}.svg`).size(size).flex_none();
@@ -44,7 +45,7 @@ export function agentTile(t, program, status, size = 26, number = null) {
   // Alt+A: the card's number on a chalk tile instead.
   if (number) {
     return div().size(size).flex_none().rounded(7).bg(t.accent).flex().items_center().justify_center()
-      .font_family(MONO).text_size(13).font_semibold().text_color(t.accent_foreground ?? t.background).child(String(number));
+      .font_family(mono()).text_size(13).font_semibold().text_color(t.accent_foreground ?? t.background).child(String(number));
   }
   const glyph = program?.icon
     ? (program.tint ? svg(program.icon).size(15).flex_none().text_color(t.foreground) : image(program.icon).w(15).h(15).flex_none())
@@ -62,13 +63,13 @@ export function cells(t, steps, max = 22) {
   const color = (s) => (s.ok === false ? t.ansi1 : s.kind === "look" ? t.ansi4 : s.kind === "run" ? t.ansi5 : s.kind === "edit" ? t.ansi3 : t.dim);
   const shown = steps.slice(-max);
   return h_flex().flex_none().gap(2).items_center()
-    .when(steps.length > max, (el) => el.child(div().mr(3).font_family(MONO).text_size(11).text_color(t.dim).child(`+${steps.length - max}`)))
+    .when(steps.length > max, (el) => el.child(div().mr(3).font_family(mono()).text_size(11).text_color(t.dim).child(`+${steps.length - max}`)))
     .children(shown.map((s) => div().w(5).h(12).flex_none().rounded(1.5).bg(color(s)).when(s.endedAt == null, (el) => el.opacity(0.45))));
 }
 
 /** The machine a card is on, quiet: a server (or monitor, this computer) and its name. */
 export function machineTag(t, machine) {
-  return h_flex().flex_none().gap(4).items_center().font_family(MONO).text_size(11.5).text_color(t.muted)
+  return h_flex().flex_none().gap(4).items_center().font_family(mono()).text_size(11.5).text_color(t.muted)
     .child(chrome(machine ? "server" : "monitor", 11))
     .child(machine ? machineLabel(machine) : "this computer");
 }

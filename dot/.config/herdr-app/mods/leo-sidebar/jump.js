@@ -7,7 +7,7 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { closeOverlay, props, run, setShared, shared, theme } from "herdr";
-import { MONO } from "./ui.js";
+import { mono } from "./ui.js";
 
 export const JUMP = "leo-sidebar.jump"; // when the popup opened (ms), null when closed
 export const ORDER = "leo-sidebar.order"; // agent addresses as the cards show them
@@ -45,7 +45,7 @@ export class JumpView {
     return h_flex().id("jump").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .size_full().px(12).gap(10).items_center().bg(t.popover).text_size(12.5)
       .child(div().font_medium().text_color(t.foreground).child("Jump to agent"))
-      .child(div().flex_1().min_w(0).truncate().font_family(MONO).text_size(11.5).text_color(t.muted)
+      .child(div().flex_1().min_w(0).truncate().font_family(mono()).text_size(11.5).text_color(t.muted)
         .child(count ? `1–${count} · Enter top · Esc` : "No agents"));
   }
 }

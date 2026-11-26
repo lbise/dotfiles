@@ -5,7 +5,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { formatDuration, formatTokens } from "./model/format.js";
-import { MONO, icon } from "./ui.js";
+import { mono, icon } from "./ui.js";
 
 const LINE = 26;
 const ENDED = { completed: "check", failed: "close", aborted: "stop", interrupted: "stop" };
@@ -22,10 +22,10 @@ function line(t, id, glyph, agent, title, doing, figures, open) {
     .rounded(7)
     .text_size(13)
     .child(glyph)
-    .child(div().w(64).flex_none().truncate().font_family(MONO).text_size(12).text_color(t.muted).child(agent))
+    .child(div().w(64).flex_none().truncate().font_family(mono()).text_size(12).text_color(t.muted).child(agent))
     .child(div().flex_shrink(1).min_w(0).truncate().text_color(t.foreground).child(title || "Subagent"))
     .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(doing))
-    .child(div().flex_none().font_family(MONO).text_size(12).text_color(t.muted).child(figures))
+    .child(div().flex_none().font_family(mono()).text_size(12).text_color(t.muted).child(figures))
     .when(open !== null, (el) =>
       el
         .cursor_pointer()

@@ -76,12 +76,12 @@
           "id": "sidebar-footer",
           "type": "block",
           "size": {
-            "px": 69
+            "px": 44
           },
           "content": {
-            "mod": "workspace-chrome",
+            "mod": "leo-sidebar",
             "props": {
-              "footer": true
+              "view": "footer"
             }
           }
         }
@@ -218,16 +218,6 @@
               ]
             }
           ]
-        },
-        {
-          "id": "status",
-          "type": "block",
-          "size": {
-            "px": 28
-          },
-          "content": {
-            "mod": "workspace-status"
-          }
         }
       ]
     }

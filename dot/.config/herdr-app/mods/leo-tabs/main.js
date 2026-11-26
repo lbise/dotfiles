@@ -4,10 +4,11 @@
 // chat hidden, the panel across the work area) or restores it; the panels'
 // own maximize buttons run the same command. The keyboard follows: a panel shown
 // or maximized gets it (`<mod>.focus`), and closing one hands it back to the chat
-// or the focused terminal.
+// or the focused terminal. It also records the theme picked in Settings > Look
+// into settings.json, where Neovim reads it (see nvim's core/theme.lua).
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, focused, home } from "herdr";
+import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, focused, home, appHome, readTextFile, writeTextFile } from "herdr";
 
 // Machines is for the work machines only (user 13lbise).
 const WORK = /[\\/]13lbise$/i.test(home());
@@ -17,6 +18,16 @@ const PANELS = ["files", "changes", ...MINE];
 const KEYS = { changes: "review", usage: "usage", tickets: "tickets", machines: "machines" };
 const SETTLE_MS = 80; // a mod shown by a layout change hears commands once drawn
 const MAX = "panel.max"; // { px }: the side panel's width before it was maximized
+
+// The picker keeps its choice in layouts/.state; settings.json is tracked in the
+// dotfiles, so the name travels to every machine's Neovim from there.
+async function recordTheme(name) {
+  const path = `${appHome()}/settings.json`;
+  const text = await readTextFile(path);
+  const saved = text ? JSON.parse(text) : {};
+  if (saved.theme === name) return;
+  await writeTextFile(path, `${JSON.stringify({ ...saved, theme: name }, null, 2)}\n`, text);
+}
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -158,6 +169,11 @@ export default class Tabs extends View {
 
   render(cx) {
     const t = theme();
+    const picked = settings().theme;
+    if (typeof picked === "string" && picked !== this.recorded) {
+      this.recorded = picked;
+      recordTheme(picked).catch(() => {}); // tried again on the next pick
+    }
     const space = spaces().find(p => p.active);
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
@@ -208,12 +224,14 @@ export default class Tabs extends View {
     this.syncPanel(space, panel, body, [...enabled, ...MINE]);
     // Never an empty work area: the chat comes back once the maximized panel closes.
     if (panel?.hidden && find(root, "chat-view")?.hidden) this.restore(panel);
+    // Icons only, named by their tooltip: the tabs get the room.
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
-      return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
-        .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
-        .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
-        .on_click((_e, cx) => this.toggle(id, cx)).child(svg(icon).size(14)).child(label);
+      return div().id(`panel-${id}`).size(28).flex_none().flex().items_center().justify_center().rounded(7)
+        .bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
+        .hover(s => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
+        .tooltip(label).accessibility_label(label)
+        .on_click((_e, cx) => this.toggle(id, cx)).child(svg(icon).size(15));
     };
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_mouse_up("left", () => { this.pressed = null; })

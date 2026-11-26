@@ -8,7 +8,7 @@ import { formatAge } from "./model/format.js";
 import { matches } from "./model/lists.js";
 import { askList } from "./feeds.js";
 import { copySelection, selectAll, takeKeys } from "./keys.js";
-import { MONO, icon, mix } from "./ui.js";
+import { mono, icon, mix } from "./ui.js";
 
 const ROW = 30;
 const INDENT = 14;
@@ -147,7 +147,7 @@ export class Picker {
       return base
         .child(div().w(14).flex_none().text_color(t.foreground).when(row.current, (el) => el.child(icon("check", 14))))
         .child(div().flex_1().min_w(0).truncate().text_color(on || row.current ? t.foreground : t.muted).child(row.title || "Untitled session"))
-        .child(div().flex_none().font_family(MONO).text_size(12).text_color(t.muted).child(meta));
+        .child(div().flex_none().font_family(mono()).text_size(12).text_color(t.muted).child(meta));
     }
     if (this.kind === "models") {
       return base
@@ -171,7 +171,7 @@ export class Picker {
         )
         .child(div().flex_1().min_w(0).truncate().text_color(on || row.current ? t.foreground : t.muted).child(row.name))
         .when(row.current, (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child("in use")))
-        .child(div().flex_none().font_family(MONO).text_size(12).text_color(t.muted).child(row.provider));
+        .child(div().flex_none().font_family(mono()).text_size(12).text_color(t.muted).child(row.provider));
     }
     return base
       .child(div().w(row.depth * INDENT).flex_none())
@@ -219,7 +219,7 @@ export class Picker {
           .child(div().id("pi-chat-pick-knob").absolute().top(2).left(on ? 12 : 2).size(12).rounded(6).bg(on ? t.accent_foreground : t.muted).transition("left", { duration: 140, easing: "ease-out" })),
       )
       .child(div().flex_1().child("Summarize the branch you leave"))
-      .child(div().flex_none().font_family(MONO).text_size(12).text_color(t.muted).child("Tab"));
+      .child(div().flex_none().font_family(mono()).text_size(12).text_color(t.muted).child("Tab"));
   }
 
   // The line under the models: what Ctrl+P cycles through now.
@@ -236,7 +236,7 @@ export class Picker {
       .text_size(12.5)
       .text_color(t.muted)
       .child(div().flex_1().min_w(0).truncate().child(text))
-      .child(div().flex_none().font_family(MONO).text_size(12).child("Tab"));
+      .child(div().flex_none().font_family(mono()).text_size(12).child("Tab"));
   }
 
   body(t) {

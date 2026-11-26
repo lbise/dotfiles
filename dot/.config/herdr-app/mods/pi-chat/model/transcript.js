@@ -144,6 +144,17 @@ const TEXT_MAX = 2000;
 const SKILL = /^<skill name="([^"]+)" location="[^"]+">\n[\s\S]*?\n<\/skill>(?:\n\n([\s\S]+))?$/;
 
 /**
+ * A message as the user typed it: `/skill:name rest` for one Pi expanded into the skill's body (as
+ * Pi's draft holds it after a tree move), else the text unchanged.
+ * @param {string} text
+ */
+export function typedText(text) {
+  const skill = SKILL.exec(text);
+  const rest = skill && skill[2] ? skill[2].trim() : "";
+  return skill ? `/skill:${skill[1]}${rest ? ` ${rest}` : ""}` : text;
+}
+
+/**
  * @param {string|null} [cwd] Pi's working directory, in case the file's first line (which names it) is not read.
  * @returns {Transcript}
  */

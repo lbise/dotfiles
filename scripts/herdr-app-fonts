@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Download the fonts the Herdr app's themes pair with into mods/leo-fonts/fonts/
+# (git-ignored). Herdr loads a mod's fonts/ folder at start, so nothing is installed
+# system-wide; this works for the Windows app (from WSL) and on native Linux.
+# Run it once per machine, then restart Herdr (or switch the look once).
+#   UI fonts (Settings > Look > Interface font): Mona Sans, IBM Plex Sans,
+#     Atkinson Hyperlegible Next, Recursive, Fira Sans
+#   Terminal fonts (Settings > Look > Terminal font): MonaspiceNe, BlexMono,
+#     AtkynsonMono, RecMonoLinear, FiraCode (each "<name> Nerd Font Mono")
+set -Eeuo pipefail
+
+repo="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+dest="$repo/dot/.config/herdr-app/mods/leo-fonts/fonts"
+nerd="https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1"
+gfonts="https://raw.githubusercontent.com/google/fonts/main/ofl"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$dest"
+
+get() { # url file
+    [[ -s $dest/$2 ]] && return
+    curl -fsSL -o "$dest/$2.part" "$1" && mv "$dest/$2.part" "$dest/$2"
+    echo "got $2"
+}
+
+# Variable UI fonts: one file carries every weight.
+get "$gfonts/monasans/MonaSans%5Bwdth,wght%5D.ttf" "MonaSans[wdth,wght].ttf"
+get "$gfonts/ibmplexsans/IBMPlexSans%5Bwdth,wght%5D.ttf" "IBMPlexSans[wdth,wght].ttf"
+get "$gfonts/atkinsonhyperlegiblenext/AtkinsonHyperlegibleNext%5Bwght%5D.ttf" "AtkinsonHyperlegibleNext[wght].ttf"
+get "$gfonts/recursive/Recursive%5BCASL,CRSV,MONO,slnt,wght%5D.ttf" "Recursive[CASL,CRSV,MONO,slnt,wght].ttf"
+for w in Regular Medium SemiBold Bold; do get "$gfonts/firasans/FiraSans-$w.ttf" "FiraSans-$w.ttf"; done
+
+# Nerd Font terminal faces: regular, bold and italics only.
+nerd_font() { # archive prefix
+    compgen -G "$dest/$2-*" >/dev/null && return
+    curl -fsSL -o "$tmp/$1.tar.xz" "$nerd/$1.tar.xz"
+    tar -xJf "$tmp/$1.tar.xz" -C "$tmp" --wildcards "$2-Regular.*" "$2-Bold.*" "$2-Italic.*" "$2-BoldItalic.*" 2>/dev/null || true
+    mv "$tmp/$2"-* "$dest/"
+    echo "got $2"
+}
+nerd_font Monaspace MonaspiceNeNerdFontMono
+nerd_font IBMPlexMono BlexMonoNerdFontMono
+nerd_font AtkinsonHyperlegibleMono AtkynsonMonoNerdFontMono
+nerd_font Recursive RecMonoLinearNerdFontMono
+nerd_font FiraCode FiraCodeNerdFontMono
+echo "fonts in $dest"

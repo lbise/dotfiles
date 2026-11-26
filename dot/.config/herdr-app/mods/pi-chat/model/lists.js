@@ -33,6 +33,7 @@ export const SESSION_COMMANDS = [
   { name: "resume", description: "Open another session of this folder", kind: "session" },
   { name: "tree", description: "Go back to an earlier message", kind: "session" },
   { name: "reload", description: "Reload extensions, skills, prompts and settings", kind: "session" },
+  { name: "login", description: "Log in to a provider with an account or an API key", kind: "session" },
 ];
 
 const KINDS = ["skill", "prompt", "command"];
@@ -185,16 +186,17 @@ export function slashItems(query, commands) {
 }
 
 /**
- * The session command a reply is, or null: "/new", "/compact [instructions]", "/resume", "/tree", "/reload".
+ * The session command a reply is, or null: "/new", "/compact [instructions]", "/resume", "/tree", "/reload",
+ * "/login [provider]". `instructions` is what follows /compact or /login.
  * @param {string} text
- * @returns {{ action: "new"|"compact"|"resume"|"tree"|"reload", instructions: string }|null}
+ * @returns {{ action: "new"|"compact"|"resume"|"tree"|"reload"|"login", instructions: string }|null}
  */
 export function sessionCommand(text) {
-  const match = /^\/(new|compact|resume|tree|reload)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  const match = /^\/(new|compact|resume|tree|reload|login)(?:\s+([\s\S]*))?$/.exec(text.trim());
   if (!match) return null;
   const instructions = (match[2] || "").trim();
-  if (instructions && match[1] !== "compact") return null;
-  return { action: /** @type {"new"|"compact"|"resume"|"tree"|"reload"} */ (match[1]), instructions };
+  if (instructions && match[1] !== "compact" && match[1] !== "login") return null;
+  return { action: /** @type {"new"|"compact"|"resume"|"tree"|"reload"|"login"} */ (match[1]), instructions };
 }
 
 /**

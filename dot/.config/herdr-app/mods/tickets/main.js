@@ -21,7 +21,7 @@ import { Input, InputState, Popup, ScrollHandle, Textarea, TextareaState, TextVi
 import { appHome, checking, exec, layout, machines, nextCommand, notify, readTextFile, run as runCommand, setShared, settings, shared, theme, writeTextFile } from "herdr";
 import { PROVIDERS, RELATIONS, ago, columns, dropped, inlineImages, parseSources, size, valueOf } from "./providers.js";
 
-const MONO = "Geist Mono";
+const mono = () => settings().font_family || "JetBrains Mono";
 const lit = (off, key) => off.has(key) === key.startsWith("cl:"); // a closed status's chip starts off
 const TIMEOUT_MS = 60000;
 const SOURCE = "tickets.source";
@@ -627,7 +627,7 @@ export default class Tickets extends View {
         .cursor_pointer().hover((s) => s.bg(t.raised))
         .on_click((e, cx) => this.flip(key, cx, e.modifiers.control && chips))
         .child(label)
-        .child(div().font_family(MONO).text_size(12).text_color(on ? t.muted : t.dim).child(figure));
+        .child(div().font_family(mono()).text_size(12).text_color(on ? t.muted : t.dim).child(figure));
     };
     const switcher = h_flex().gap(4).children(sources.map((s) => {
       const on = s === source;
@@ -638,9 +638,9 @@ export default class Tickets extends View {
         .child(s.name);
     }));
     const state = loading ? div().text_color(t.muted).frames(SPINNER, 90)
-      : result?.state === "error" ? div().min_w(0).truncate().text_color(t.ansi1).child(result.error)
-      : result?.state === "ok" ? div().font_family(MONO).text_size(12).text_color(t.muted).child(String(all.length)) : null;
-    const label = (text) => div().when(narrow, (el) => el.w_full()).when(!narrow, (el) => el.w(64)).flex_none().text_size(12).text_color(t.muted).child(text);
+      : result?.state === "error" ? div().min_w(0).truncate().text_color(t.ansi1).child(result.error) : null;
+    // A priority or project most tickets share says nothing on each row: only the others show.
+    this.usual = { priority: mostCommon(all, "priority"), project: mostCommon(all, "project") };
     const card = () => v_flex().rounded(10).border(1).border_color(t.border);
     const note = (text, color = t.muted) => div().p(14).text_color(color).child(text);
 
@@ -649,13 +649,13 @@ export default class Tickets extends View {
       .when(focused && x.key === this.cursor && x.key !== this.picked, (el) => el.bg(t.hover))
       .on_click((_e, cx) => { this.cursor = x.key; this.pick(x, cx); })
       .child(h_flex().gap(8).items_center()
-        .child(div().flex_none().font_family(MONO).text_size(12).text_color(t.muted).child(x.id))
+        .child(div().flex_none().font_family(mono()).text_size(12).text_color(t.muted).child(x.id))
         .child(div().flex_1().min_w(0).truncate().child(x.title)))
       .child(h_flex().gap(8).items_center().text_size(12).text_color(t.muted)
         .child(div().flex_none().child(x.status))
-        .when(!!x.priority, (el) => el.child(div().flex_none().child(x.priority)))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(x.project))
-        .child(div().flex_none().font_family(MONO).text_color(t.dim).child(ago(x.updated))));
+        .when(this.unusual(x, "priority"), (el) => el.child(div().flex_none().child(x.priority)))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(this.unusual(x, "project") ? x.project : ""))
+        .child(div().flex_none().font_family(mono()).text_color(t.dim).child(ago(x.updated))));
 
     const view = !narrow && shared(VIEW) === "board" ? "board" : "list";
     const views = h_flex().gap(4).children([["list", "List"], ["board", "Board"]].map(([key, text]) =>
@@ -690,7 +690,6 @@ export default class Tickets extends View {
         .child(maxButton(t)))
       .when(this.help, (el) => el.child(div().text_size(11).text_color(t.muted).whitespace_normal().child(HELP.join(" · "))))
       .when(chips.length > 0 && !(narrow && picked), (el) => el.child(h_flex().items_center().gap(6).flex_wrap()
-        .child(label("Status"))
         .children(chips.map((key) => chip(key, key.slice(3), String(all.filter((x) => chipOf(x) === key).length))))))
       // Narrow: the list, or the picked ticket in its place.
       .when(narrow, (el) => el.child(picked
@@ -716,6 +715,10 @@ export default class Tickets extends View {
             .child(detail)))));
   }
 
+  unusual(x, field) {
+    return !!x[field] && x[field] !== this.usual?.[field];
+  }
+
   /** A column per status the tickets are in; a card dropped on another column moves there. */
   board(t, tickets) {
     const dragged = this.drag && tickets.find((x) => x.key === this.drag);
@@ -726,13 +729,13 @@ export default class Tickets extends View {
       .on_mouse_down("left", (_e, cx) => { this.drag = x.key; cx.notify(); })
       .on_click((_e, cx) => this.pick(x, cx))
       .child(h_flex().gap(8).items_center().text_size(12)
-        .child(div().flex_none().font_family(MONO).text_color(t.muted).child(x.id))
+        .child(div().flex_none().font_family(mono()).text_color(t.muted).child(x.id))
         .child(div().flex_1())
-        .child(div().flex_none().font_family(MONO).text_color(t.dim).child(x.key === this.moving ? "moving…" : ago(x.updated))))
+        .child(div().flex_none().font_family(mono()).text_color(t.dim).child(x.key === this.moving ? "moving…" : ago(x.updated))))
       .child(div().child(x.title))
       .child(h_flex().gap(8).items_center().text_size(12).text_color(t.muted)
-        .when(!!x.priority, (el) => el.child(div().flex_none().child(x.priority)))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(x.project)));
+        .when(this.unusual(x, "priority"), (el) => el.child(div().flex_none().child(x.priority)))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(this.unusual(x, "project") ? x.project : "")));
     const column = ({ status, tickets }) => {
       const target = dragged && dragged.status !== status;
       return v_flex().id(`col-${status}`).w(280).h_full().flex_none().rounded(10).border(1)
@@ -746,7 +749,7 @@ export default class Tickets extends View {
         })
         .child(h_flex().h(38).px(12).gap(8).flex_none().items_center().border_b(1).border_color(t.border)
           .child(div().font_weight(500).child(status))
-          .child(div().font_family(MONO).text_size(12).text_color(t.muted).child(String(tickets.length))))
+          .child(div().font_family(mono()).text_size(12).text_color(t.muted).child(String(tickets.length))))
         .child(v_flex().id(`cards-${status}`).flex_1().min_h(0).p(8).gap(8).overflow_y_scrollbar().children(tickets.map(cardOf)));
     };
     return h_flex().id("board").flex_1().min_w(0).h_full().gap(10).overflow_x_scrollbar().children(columns(tickets).map(column));
@@ -825,7 +828,7 @@ export default class Tickets extends View {
       button(t, "open", narrow ? "Open" : "Open in browser", true, (cx) => cx.open_url(x.url)),
     ].filter(Boolean);
     const title = v_flex().flex_1().min_w(0).text_size(15).font_weight(500)
-      .child(div().font_family(MONO).text_size(13).text_color(t.muted).child(x.id))
+      .child(div().font_family(mono()).text_size(13).text_color(t.muted).child(x.id))
       .child(titleEntry ? this.typed(t, titleEntry, "title") : div().child(x.title));
     // Narrow: the buttons go under the title.
     const head = v_flex().gap(8)
@@ -835,7 +838,7 @@ export default class Tickets extends View {
         .child(statusEntry ? this.dropdown(t, statusEntry, false) : div().text_color(t.foreground).child(x.status))
         .when(!!x.priority, (el) => el.child(x.priority))
         .child(div().text_color(t.dim).child(x.project))
-        .child(div().font_family(MONO).text_color(t.dim).child(`updated ${ago(x.updated)} ago`)));
+        .child(div().font_family(mono()).text_color(t.dim).child(`updated ${ago(x.updated)} ago`)));
 
     const body = v_flex().p(narrow ? 12 : 16).gap(16).child(head)
       .when(!!this.failed, (el) => el.child(div().text_color(t.ansi1).child(this.failed)))
@@ -858,7 +861,7 @@ export default class Tickets extends View {
       : button(t, `rm-${key}`, "Remove", !this.saving, (cx) => this.confirmed(key, cx, () => run(cx)));
     const field = (state, w) => div().when(!!w, (el) => el.w(w).flex_none()).when(!w, (el) => el.flex_1().min_w(0))
       .rounded(6).border(1).border_color(t.input).bg(t.surface).px(6).child(Input.new(state).w_full().text_size(12));
-    const dim = (text) => div().flex_none().font_family(MONO).text_size(12).text_color(t.dim).child(text);
+    const dim = (text) => div().flex_none().font_family(mono()).text_size(12).text_color(t.dim).child(text);
 
     const attachments = value.attachments && v_flex().id("attachments").gap(6)
       .on_drop((e, cx) => this.drop(e.paths, cx))
@@ -880,7 +883,7 @@ export default class Tickets extends View {
             : h_flex().gap(8).items_center().child(name).children(meta).children(buttons))
           .when(narrow, (el) => el.child(h_flex().gap(8).flex_wrap().items_center().children(meta)))
           .when(!!a.description, (el) => el.child(div().text_color(t.muted).child(a.description)))
-          .when(saved?.state === "ok", (el) => el.child(div().font_family(MONO).text_color(t.dim).child(`saved to ${saved.value}`)))
+          .when(saved?.state === "ok", (el) => el.child(div().font_family(mono()).text_color(t.dim).child(`saved to ${saved.value}`)))
           .when(saved?.state === "error", (el) => el.child(div().text_color(t.ansi1).child(saved.error)));
       }))
       .when(this.attaching, (el) => el.child(h_flex().gap(6).items_center().when(narrow, (el) => el.flex_wrap())
@@ -893,7 +896,7 @@ export default class Tickets extends View {
     const relations = value.relations && v_flex().gap(6)
       .child(section(value.relations.length ? `${value.relations.length} related ticket${value.relations.length > 1 ? "s" : ""}` : "No related tickets"))
       .children(value.relations.map((r) => {
-        const id = div().id(`rel-${r.id}`).flex_none().font_family(MONO).cursor_pointer().hover((s) => s.text_color(t.accent))
+        const id = div().id(`rel-${r.id}`).flex_none().font_family(mono()).cursor_pointer().hover((s) => s.text_color(t.accent))
           .on_click((_e, cx) => cx.open_url(r.url)).child(`#${r.to}`);
         const title = div().flex_1().min_w(0).truncate().child(r.title);
         const unrelate = remove(`rel:${r.id}`, (cx) => this.apply({ unrelate: r.id }, cx));
@@ -952,7 +955,7 @@ export default class Tickets extends View {
         .children(value.comments.map((c, i) => v_flex().gap(4)
           .child(h_flex().gap(8).text_size(12)
             .child(div().font_weight(500).child(c.author))
-            .child(div().font_family(MONO).text_color(t.dim).child(when(c.at))))
+            .child(div().font_family(mono()).text_color(t.dim).child(when(c.at))))
           .child(markdown(`c-${x.key}-${i}`, c.body))))
         .child(box(Textarea.new(this.comment).w_full().text_size(13)))
         .child(h_flex().justify_end()
@@ -1009,4 +1012,13 @@ async function run(source, argv, parse) {
   } catch (error) {
     return { state: "error", error: String(error.message || error).split("\n")[0] };
   }
+}
+
+/** The value of `field` most of `list` has; "" when none has one. */
+function mostCommon(list, field) {
+  const counts = new Map();
+  for (const x of list) if (x[field]) counts.set(x[field], (counts.get(x[field]) || 0) + 1);
+  let best = "", most = 0;
+  for (const [value, n] of counts) if (n > most) [best, most] = [value, n];
+  return best;
 }

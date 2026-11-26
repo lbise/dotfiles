@@ -9,7 +9,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { settings } from "herdr";
-import { MONO, codeFont, mix, monoLine } from "../ui.js";
+import { mono, mix, monoLine } from "../ui.js";
 import { highlightRows } from "./highlight.js";
 import { markSpans, wordMarks } from "./words.js";
 
@@ -101,7 +101,7 @@ export class DiffViews {
       .w_full()
       .h(height)
       .overflow_hidden()
-      .font_family(codeFont())
+      .font_family(mono())
       .text_size(12.5)
       .text_color(t.foreground)
       .on_size_change((size, cx) => {
@@ -158,7 +158,7 @@ export class DiffViews {
           .flex_none()
           .pr(8)
           .justify_end()
-          .font_family(MONO)
+          .font_family(mono())
           .text_size(11)
           .text_color(row.kind === "add" ? t.ansi2 : row.kind === "del" ? t.ansi1 : t.dim)
           .child(row.kind === "gap" ? "⋯" : `${SIGN[row.kind]}${row.number}`),

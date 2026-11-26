@@ -3,10 +3,11 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
+import { settings } from "herdr";
 import { OTHER, formatBucket } from "./model.js";
 
 const HEIGHT = 140;
-const MONO = "Geist Mono";
+const mono = () => settings().font_family || "JetBrains Mono";
 
 /** Series colours: the terminal's ANSI hues, then grey for Other. */
 export function seriesColor(t, series, key) {
@@ -54,9 +55,9 @@ export function usageChart(t, chart, view) {
 
   const first = chart.bars[0], last = chart.bars[chart.bars.length - 1];
   return v_flex().gap(8)
-    .child(div().font_family(MONO).text_size(12).text_color(focus ? t.foreground : t.muted).child(line))
+    .child(div().font_family(mono()).text_size(12).text_color(focus ? t.foreground : t.muted).child(line))
     .child(h_flex().h(HEIGHT).gap(gap).items_end().border_b(1).border_color(t.border).children(chart.bars.map(bar)))
-    .child(h_flex().justify_between().font_family(MONO).text_size(11).text_color(t.dim)
+    .child(h_flex().justify_between().font_family(mono()).text_size(11).text_color(t.dim)
       .child(first ? formatBucket(first.key, chart.weekly) : "")
       .child(last ? formatBucket(last.key, chart.weekly) : ""))
     .child(h_flex().gap(14).flex_wrap().text_size(12).children(breakdown));

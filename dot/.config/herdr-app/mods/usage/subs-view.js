@@ -4,10 +4,10 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { exec } from "herdr";
-import { formatReset, formatTokens, onOf } from "./model.js";
+import { exec, settings } from "herdr";
+import { formatReset, formatTokens, mergeWindows, onOf } from "./model.js";
 
-const MONO = "Geist Mono";
+const mono = () => settings().font_family || "JetBrains Mono";
 
 // exec runs without the shell's profile, so the PATH's node can be the system's old
 // one. Use Pi's own (pi-node: Pi's managed install; pi-runtime: ~/.local/bin/pi on
@@ -50,27 +50,28 @@ function toneColor(t, tone) {
 }
 
 function segments(t, list, fallback) {
-  return h_flex().gap(0).font_family(MONO).text_size(12).children((list || []).map((s) =>
+  return h_flex().gap(0).font_family(mono()).text_size(12).children((list || []).map((s) =>
     div().text_color(toneColor(t, s.tone) || fallback).when(!!s.bold, (el) => el.font_semibold()).child(s.text)));
 }
 
 // A limit window: its share used as a bar (amber from 70 %, rose from 90 %, as the
 // chat's status bar), a pace mark where an even spend would be, used/limit, reset.
 // Narrow: the bar on one line, the figures under it.
-function windowRow(t, w, narrow) {
+function windowRow(t, id, w, narrow) {
   const percent = Math.max(0, Math.min(100, w.usedPercent));
   const fill = toneColor(t, w.tone) || (percent >= 90 ? t.ansi1 : percent >= 70 ? t.ansi3 : t.foreground);
   const bar = h_flex().h(28).gap(12).items_center()
     .child(div().w(64).flex_none().text_size(12).text_color(t.muted).child(w.label || ""))
-    .child(div().flex_1().min_w(narrow ? 40 : 80).h(8).rounded(4).bg(t.raised).relative()
+    .child(div().id(id).flex_1().min_w(narrow ? 40 : 80).h(8).rounded(4).bg(t.raised).relative()
+      .tooltip(w.markerPercent !== undefined ? "Share used; the tick is an even pace through the period" : "Share used")
       .child(div().h_full().rounded(4).w(`${percent}%`).bg(fill))
       .when(w.markerPercent !== undefined, (el) => el.child(div().absolute().top(-3).h(14).w(2).rounded(1)
         .left(`${Math.max(0, Math.min(100, w.markerPercent))}%`).bg(t.muted))))
-    .child(h_flex().w(52).flex_none().justify_end().font_family(MONO).text_size(12).text_color(fill === t.foreground ? t.foreground : fill)
+    .child(h_flex().w(52).flex_none().justify_end().font_family(mono()).text_size(12).text_color(fill === t.foreground ? t.foreground : fill)
       .child(`${Math.round(w.usedPercent)}%`));
-  const used = div().font_family(MONO).text_size(12).text_color(t.muted)
+  const used = div().font_family(mono()).text_size(12).text_color(t.muted)
     .child(w.used !== undefined && w.limit !== undefined ? `${formatTokens(w.used)}/${formatTokens(w.limit)}` : "");
-  const resets = div().font_family(MONO).text_size(12).text_color(t.dim).child(w.resetsAt ? `resets ${formatReset(w.resetsAt)}` : "");
+  const resets = div().font_family(mono()).text_size(12).text_color(t.dim).child(w.resetsAt ? `resets ${formatReset(w.resetsAt)}` : "");
   if (narrow) {
     return v_flex()
       .child(bar)
@@ -95,15 +96,12 @@ export function subsView(t, subs, notes, narrow) {
   const at = new Date(subs.at);
   const card = (p) => {
     const snap = p.snapshot || {};
-    const windows = [snap.primary, snap.secondary].filter(Boolean);
+    const windows = mergeWindows(snap.primary, snap.secondary);
     return v_flex().gap(6).p(narrow ? 10 : 14).rounded(10).border(1).border_color(t.border)
       .child(h_flex().items_center().gap(8)
-        .child(div().flex_none().font_semibold().child(p.name))
-        .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(p.id))
-        .child(div().flex_1())
-        .child(div().flex_none().text_size(12).text_color(t.dim).child(p.machine ? `via ${p.machine}` : "")))
+        .child(div().id(`sub-${p.id}`).flex_none().font_semibold().tooltip([p.id, p.machine && `read on ${p.machine}`].filter(Boolean).join(" · ")).child(p.name)))
       .when(!!p.error, (el) => el.child(div().text_color(t.ansi1).child(p.error)))
-      .children(windows.map((w) => windowRow(t, w, narrow)))
+      .children(windows.map((w, i) => windowRow(t, `bar-${p.id}-${i}`, w, narrow)))
       .when(!windows.length && !!snap.summary, (el) => el.child(h_flex().h(28).gap(12).items_center()
         .child(div().w(64).flex_none().text_size(12).text_color(t.muted).child(snap.summaryLabel || ""))
         .child(segments(t, snap.summary, t.foreground))))
@@ -116,6 +114,7 @@ export function subsView(t, subs, notes, narrow) {
     .children(subs.providers.map(card))
     .when(!subs.providers.length, (el) => el.child(div().text_color(t.muted).child("No subscription answered")))
     .children((subs.providers.every((p) => p.snapshot) && subs.providers.length ? [] : subs.errors).map((e) => div().text_size(12).text_color(t.ansi1).child(e)))
-    .child(div().font_family(MONO).text_size(11).text_color(t.dim)
-      .child(`Read ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")} · bars: share used · tick: an even pace through the period`));
+    .child(div().font_family(mono()).text_size(11).text_color(t.dim)
+      .child(`Read ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`));
 }
+

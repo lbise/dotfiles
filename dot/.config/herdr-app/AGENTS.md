@@ -19,3 +19,9 @@ Mods must work on both. On Windows "this computer" (`machine`/`on` null) is Wind
 - On native Linux the links point straight at the repo. Re-running `scripts/herdr-app-link` there also replaces each link, which makes the app reload it.
 - If a linked file or mod must be added, check `scripts/herdr-app-link`'s glob patterns and run the script (from WSL for the Windows app) to link it. Windows symlinks require Developer Mode or an elevated WSL session.
 - A mod's external commands should use the Herdr app API (`exec`) and specify the target machine when needed. Keep machine-specific command assumptions explicit; prefer portable shell commands if the command may run on different Linux machines.
+
+## Themes and fonts
+
+- Pick the theme in Settings > Look; `themes/*.json` are the shipped ones (see DESIGN.md › Themes). Mods take every colour from `theme()` and must not hard-code hex values or set colour overrides in `settings.json`.
+- `leo-tabs` writes the picked theme's name into `settings.json`; Neovim's `core/theme.lua` maps it to a colour scheme. A new theme needs an entry there too (its terminal `background` must equal the scheme's Normal background).
+- Fonts: the interface font (`ui_font`) for words and the terminal font (`font`) for figures and code, read live through each mod's `mono()`. Never name a font in a mod. `scripts/herdr-app-fonts` downloads the suggested fonts into `mods/leo-fonts/fonts/` (git-ignored; run once per machine, then restart Herdr).

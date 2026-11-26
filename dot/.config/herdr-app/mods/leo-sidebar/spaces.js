@@ -10,7 +10,7 @@ import { Popover, h_flex, v_flex } from "gpui-base";
 import { openOverlay, run, setShared, shared, spaces, theme } from "herdr";
 import { machineLabel } from "./data.js";
 import { hiddenMachines, knownMachines, setHidden, stateOf } from "./live.js";
-import { MONO, alertStrip, card, chrome, machineTag, mark } from "./ui.js";
+import { mono, alertStrip, card, chrome, machineTag, mark } from "./ui.js";
 
 // The spaces mod's avatar colours, so a space keeps its colour across layouts.
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
@@ -94,7 +94,7 @@ export class SpacesView {
             .on_click((_e, cx) => { setHidden(m || null, !hidden.has(m)); cx.notify(); })
             .child(hidden.has(m) ? div().size(13).flex_none() : chrome("check", 13).text_color(t.accent))
             .child(chrome(m ? "server" : "monitor", 12).text_color(t.muted))
-            .child(div().flex_1().min_w(0).truncate().font_family(MONO).child(m ? machineLabel(m) : "this computer"))
+            .child(div().flex_1().min_w(0).truncate().font_family(mono()).child(m ? machineLabel(m) : "this computer"))
             .when(n > 0, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(String(n))));
         })));
   }
@@ -157,7 +157,7 @@ export class SpacesView {
             .when(Boolean(s.status) && s.status !== "idle", (el) => el.child(mark(t, s.status, true))))
           .when(Boolean(s.branch), (el) => el.child(h_flex().gap(5).items_center().min_w(0).text_color(t.muted)
             .child(chrome("git-branch", 11))
-            .child(div().flex_1().min_w(0).truncate().font_family(MONO).text_size(11.5).child(s.branch))))))
+            .child(div().flex_1().min_w(0).truncate().font_family(mono()).text_size(11.5).child(s.branch))))))
       .when(Boolean(strip), (el) => el.child(strip))
       // Where a dragged space would land.
       .when(this.pressed !== null && this.over === s.id && this.pressed !== s.id, (el) => el.child(

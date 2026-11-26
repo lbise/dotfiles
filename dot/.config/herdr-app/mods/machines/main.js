@@ -21,12 +21,12 @@
 
 import { View, div, svg } from "gpui-kit";
 import { Input, InputState, ScrollHandle, h_flex, v_flex } from "gpui-base";
-import { appHome, checking, exec, hc, home, layout, nextCommand, readTextFile, run, spaces, theme } from "herdr";
+import { appHome, checking, exec, hc, home, layout, settings, nextCommand, readTextFile, run, spaces, theme } from "herdr";
 import { GENS, bare, blockers, groups, hardware, onlyHere, sanityLine, short, target, unpushed } from "./model.js";
 
 const WORK = /[\\/]13lbise$/i.test(home());
 const WINDOWS = appHome().includes("\\");
-const MONO = "Geist Mono";
+const mono = () => settings().font_family || "JetBrains Mono";
 const CLEAR = "#00000000";
 const ICONS = "mods/machines/icons";
 const POLL_MS = 3 * 60 * 1000;
@@ -461,8 +461,8 @@ export default class Machines extends View {
     const note = this.formError
       ? div().text_size(12).text_color(t.ansi1).whitespace_normal().child(this.formError)
       : host && (!inHerdr || installs) && div().text_size(12).text_color(t.muted).whitespace_normal()
-        .child(!inHerdr ? `Not in Herdr yet: a ${term} runs dotfiles-fleet add (asks for the password once if the key is missing)` +
-          `${installs ? ", then installs what the machine lacks" : ""}.` : `A ${term} installs what the machine lacks; what it has stays as it is.`);
+        .child(!inHerdr ? `A ${term} adds it to Herdr${installs ? " and installs what it lacks" : ""}; it may ask the password once.`
+          : `A ${term} installs what it lacks.`);
     const choice = (label, seg) => h_flex().gap(8).items_center()
       .child(div().flex_1().text_size(12).text_color(t.muted).child(label)).child(seg);
     return v_flex().gap(10).p(12).rounded(10).border(1).border_color(t.input)
@@ -564,16 +564,13 @@ export default class Machines extends View {
       .child(div().w(76).flex_none().text_size(12).text_color(t.dim).child(label))
       .child(v_flex().flex_1().min_w(0).gap(2).children(content));
     const text = (s, color = t.muted) => div().text_size(12).text_color(color).whitespace_normal().child(s);
-    const mono = (s, color = t.muted) => div().font_family(MONO).text_size(12).text_color(color).truncate().child(s);
+    const mono = (s, color = t.muted) => div().font_family(mono()).text_size(12).text_color(color).truncate().child(s);
     const out = [];
     const a = report?.andromeda;
 
-    out.push(line("Nickname", this.naming === host
-      ? h_flex().h(26).px(8).items_center().rounded(7).border(1).border_color(t.input).bg(t.surface)
-        .child(Input.new(this.nameField).w_full().text_size(12))
-      : h_flex().gap(8).items_center().min_w(0)
-        .child(div().flex_1().min_w(0).text_size(12).text_color(entry.nick ? t.foreground : t.dim).truncate().child(entry.nick || "None"))
-        .child(textButton(t, `rename-${host}`, entry.nick ? "Rename" : "Set", (cx) => { this.startRename(host); cx.notify(); }))));
+    // The nickname is in the row's title; its field shows only while renaming (the button at the bottom).
+    if (this.naming === host) out.push(line("Nickname", h_flex().h(26).px(8).items_center().rounded(7).border(1).border_color(t.input).bg(t.surface)
+      .child(Input.new(this.nameField).w_full().text_size(12))));
 
     // A plain machine without andromeda picks one here to Set up.
     if (hw || a || report) out.push(h_flex().gap(10).items_center()
@@ -602,26 +599,28 @@ export default class Machines extends View {
         ...others.map((r) => text(`${r.mine ? "" : `${r.user}: `}${r.tool}.py ${r.args}`, r.mine ? t.foreground : t.muted)),
         ...(sanity ? [h_flex().gap(8).items_start().min_w(0)
           .child(div().flex_1().min_w(0).whitespace_normal().text_size(12).text_color(sanity.state === "running" ? t.foreground : t.muted)
-            .child(`Sanity ${sanityLine(sanity)}`))
+            .child(sanityLine(sanity)))
           .when(!!sanity.url, (el) => el.child(textButton(t, `report-${host}`, "Report ↗", (cx) => cx.open_url(sanity.url))))] : []),
         ...(sanity?.failed.length ? [text(`Failed: ${sanity.failed.join(", ")}`, t.ansi1)] : [])));
+      // Up to date says nothing; the row's update button shows when it is behind.
       const d = report.dotfiles;
-      out.push(line("Dotfiles", text(!d ? "Not installed" : d.behind ? `${d.behind} behind` : d.behind === 0 ? "Up to date" : `On ${d.branch}, no upstream`,
+      if (d?.behind !== 0) out.push(line("Dotfiles", text(!d ? "Not installed" : d.behind ? `${d.behind} behind` : `On ${d.branch}, no upstream`,
         d?.behind ? t.foreground : t.muted)));
     }
-    out.push(line("Machine", text([host, !m ? "not in Herdr" : m.name !== host && `Herdr ${m.name}`,
-      report?.asics ? `${report.asics} ASIC${report.asics > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ")).font_family(MONO)));
+    out.push(line("Machine", text([host, !m ? "not in Herdr" : m.name !== host && m.name,
+      report?.asics ? `${report.asics} ASIC${report.asics > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ")).font_family(mono())));
     if (this.errors[host]) out.push(line("", text(this.errors[host], t.ansi1)));
 
     // Release: what only this machine keeps stays there; say so before the second press.
     const asking = this.confirm === `release-${host}`;
     const left = report ? [blockers(report) && `uncommitted ${blockers(report)}`, onlyHere(report)].filter(Boolean).join(" · ") : "";
     out.push(h_flex().gap(10).items_center().pt(4)
-      .child(div().flex_1().min_w(0).text_size(12).whitespace_normal().text_color(asking ? t.ansi1 : t.dim)
-        .child(asking ? (left ? `Stays on the machine only: ${left}. Press again to release.` : "Press again to release.")
-          : "Release stops tracking it here; the machine is left as it is."))
+      .child(div().flex_1().min_w(0).text_size(12).whitespace_normal().text_color(t.ansi1)
+        .child(asking ? (left ? `Stays on the machine only: ${left}. Press again to release.` : "Press again to release.") : ""))
+      .when(this.naming !== host, (el) => el.child(textButton(t, `rename-${host}`, entry.nick ? "Rename" : "Nickname", (cx) => { this.startRename(host); cx.notify(); })))
       .child(textButton(t, `release-${host}`, this.releasing === host ? "Releasing…" : asking ? "Release" : "Release…",
-        (cx) => this.confirmed(`release-${host}`, cx, () => this.release(host, cx)), { icon: "release", warn: asking, enabled: this.releasing !== host })));
+        (cx) => this.confirmed(`release-${host}`, cx, () => this.release(host, cx)), { icon: "release", warn: asking, enabled: this.releasing !== host })
+        .tooltip("Stop tracking it here; the machine is left as it is")));
 
     return v_flex().pl(29).pr(12).pb(12).pt(2).gap(8).children(out);
   }
@@ -663,7 +662,7 @@ function primaryButton(t, id, label, onClick, enabled = true) {
 
 function chip(t, id, label, onClick) {
   return h_flex().id(id).h(24).px(8).flex_none().items_center().rounded(7).border(1).border_color(t.border)
-    .font_family(MONO).text_size(12).text_color(t.muted).cursor_pointer()
+    .font_family(mono()).text_size(12).text_color(t.muted).cursor_pointer()
     .hover((s) => s.bg(t.raised).text_color(t.foreground)).on_click((_e, cx) => onClick(cx))
     .child(label);
 }
@@ -672,7 +671,7 @@ function chip(t, id, label, onClick) {
 function segmented(t, id, choices, value, onPick) {
   return h_flex().p(2).gap(2).flex_none().rounded(8).bg(t.background).border(1).border_color(t.border)
     .children(choices.map((c) => h_flex().id(`${id}-${c}`).h(22).px(10).items_center().rounded(6).border(1)
-      .font_family(MONO).text_size(12)
+      .font_family(mono()).text_size(12)
       .border_color(c === value ? t.border : CLEAR).bg(c === value ? t.surface : CLEAR)
       .text_color(c === value ? t.foreground : t.muted)
       .when(c !== value, (el) => el.cursor_pointer().hover((s) => s.text_color(t.foreground))

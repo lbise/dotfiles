@@ -204,3 +204,10 @@ export function formatBucket(key, weekly) {
   const day = `${MONTHS[d.getMonth()]} ${d.getDate()}`;
   return weekly ? `Week of ${day}` : day;
 }
+
+// A subscription's limit windows. Two over the same figures (Copilot's month and a cap
+// set to the month's limit) are one bar: the first's reset, the second's pace mark and notes.
+export function mergeWindows(a, b) {
+  if (!a || !b || a.used === undefined || a.used !== b.used || a.limit !== b.limit) return [a, b].filter(Boolean);
+  return [{ ...a, markerPercent: a.markerPercent ?? b.markerPercent, note: [...(a.note || []), ...(b.note || [])], resetsAt: a.resetsAt ?? b.resetsAt }];
+}

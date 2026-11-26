@@ -15,7 +15,7 @@ import { copyButton, hoverArea } from "./copy.js";
 import { languageOf } from "./diff/highlight.js";
 import { imageFor } from "./images.js";
 import { subagentRemark } from "./subagents.js";
-import { MONO, codeFont, icon, mix, monoLine } from "./ui.js";
+import { mono, icon, mix, monoLine } from "./ui.js";
 
 const LINE = 24;
 const CODE_LINE = 20; // a line of a code view at 12.5 px, as markdown.js
@@ -87,7 +87,7 @@ function stepListHeight(turn, openSteps, width) {
 // Lines drawn plain until the code view exists (it is made after the draw that asks for it).
 function plainLines(t, lines) {
   return v_flex()
-    .font_family(codeFont())
+    .font_family(mono())
     .text_size(12.5)
     .text_color(t.foreground)
     .children(lines.slice(0, SHOWN).map((line) => div().h(CODE_LINE).flex_none().whitespace_nowrap().child(monoLine(line))));
@@ -191,7 +191,7 @@ function stepRow(t, id, step, now) {
     .flex_none()
     .gap(8)
     .items_center()
-    .font_family(MONO)
+    .font_family(mono())
     .text_size(12)
     .child(div().w(16).flex_none().flex().child(cell(stepColor(t, step), { width: 7, height: 14 })))
     .child(div().flex_none().text_color(t.dim).child(icon("wrench", 12)))

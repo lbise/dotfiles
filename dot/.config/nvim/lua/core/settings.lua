@@ -4,7 +4,6 @@ local allow_npm_tools = not tools.is_work() or tools.is_wsl()
 local enable_web_lsp = not tools.is_work()
 
 local settings = {
-	colorscheme = "tokyonight",
 	lsp = {
 		-- LSP and tools installed by mason
 		-- Supports pinned version like ruff@0.11.2

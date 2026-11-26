@@ -1,6 +1,6 @@
 // node mods/usage/model.test.mjs
 import assert from "node:assert/strict";
-import { OTHER, formatBucket, formatCost, formatReset, formatSpan, formatTokens, since, summarize, toRecords } from "./model.js";
+import { OTHER, formatBucket, formatCost, formatReset, formatSpan, formatTokens, mergeWindows, since, summarize, toRecords } from "./model.js";
 
 const now = new Date(2026, 10, 13, 15); // 13 Nov 2026
 assert.equal(since("7d", now), "2026-11-07");
@@ -92,3 +92,13 @@ assert.equal(formatReset(at + 5 * 60000, at), "in 5m");
 assert.equal(formatReset(at + 134 * 60000, at), "in 2h 14m");
 assert.equal(formatReset(new Date(2026, 11, 1).getTime(), at), "Dec 1");
 console.log("ok");
+
+// Limit windows: same figures merge into one bar; different ones stay apart.
+{
+  const month = { label: "Month", used: 32000, limit: 40000, resetsAt: 1 };
+  const cap = { label: "Cap", used: 32000, limit: 40000, markerPercent: 70, note: [{ text: "→37.7k" }] };
+  assert.deepEqual(mergeWindows(month, cap), [{ ...month, markerPercent: 70, note: [{ text: "→37.7k" }] }]);
+  assert.deepEqual(mergeWindows(month, { ...cap, limit: 50000 }), [month, { ...cap, limit: 50000 }]);
+  assert.deepEqual(mergeWindows(month, undefined), [month]);
+  assert.deepEqual(mergeWindows({ label: "5h", usedPercent: 6 }, { label: "Week", usedPercent: 21 }).length, 2);
+}

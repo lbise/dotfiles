@@ -5,7 +5,7 @@
 import { div } from "gpui-kit";
 import { ScrollHandle, h_flex, v_flex } from "gpui-base";
 import { pathChoices } from "./model/lists.js";
-import { mix } from "./ui.js";
+import { mix, mono } from "./ui.js";
 
 const ROW = 30;
 const SHOWN = 9;
@@ -76,7 +76,7 @@ export class PathMenu {
         .on_hover((over, cx) => {
           if (over && !on) hover(index, cx);
         })
-        .child(div().flex_1().min_w(0).truncate().font_family("Geist Mono").text_color(t.foreground).child(path.replace(/.*\/(?=.)/, "")))
+        .child(div().flex_1().min_w(0).truncate().font_family(mono()).text_color(t.foreground).child(path.replace(/.*\/(?=.)/, "")))
         .child(div().flex_none().text_size(12).text_color(t.muted).child(folder ? "folder" : "file"));
     };
     return v_flex()

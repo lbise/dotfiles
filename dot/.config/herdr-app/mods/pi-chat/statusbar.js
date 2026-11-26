@@ -10,7 +10,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { contextCells, formatCost, formatTokens, usageGroups } from "./model/format.js";
 import { BAR_CELL, cell, emptyCell, strip, usedColor } from "./cells.js";
-import { MONO, icon } from "./ui.js";
+import { mono, icon } from "./ui.js";
 
 const HEIGHT = 34;
 const PAD = 14;
@@ -85,7 +85,7 @@ function versions(groups) {
   return [groups, ...drops.map((drop) => groups.map((group) => group.flatMap(kept(drop))))];
 }
 
-// Geist Mono: a word's width is its length.
+// A mono font: a word's width is its length.
 function signature(groups) {
   return groups.map((group) => group.map((part) => part.text.length).join(" ")).join("|");
 }
@@ -129,7 +129,7 @@ export class StatusBar {
       .overflow_hidden()
       .border_t(1)
       .border_color(t.border)
-      .font_family(MONO)
+      .font_family(mono())
       .text_size(12)
       .text_color(t.muted)
       .on_size_change((size, cx) => {

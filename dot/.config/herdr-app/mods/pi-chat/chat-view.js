@@ -21,7 +21,6 @@ import { childFeedFor, feedFor, feedFree, feedLive, feedSilent, readCommands, re
 import { followFocus } from "./follow.js";
 import { HEADER_HEIGHT, headerButton, piHeader } from "./header.js";
 import { bindKeys } from "./keys.js";
-import { applyLook } from "./look.js";
 import { SENT_KEY, conversationRows } from "./rows.js";
 import { Picker } from "./picker.js";
 import { sessionMenu } from "./session-menu.js";
@@ -32,7 +31,7 @@ import { taskStrip } from "./subagents.js";
 import { viewSwitch } from "./switch.js";
 import { Timeline } from "./timeline.js";
 import { drawRow } from "./turn.js";
-import { icon } from "./ui.js";
+import { icon, mono } from "./ui.js";
 import { chooseView, shownView, target } from "./view.js";
 
 const SETTINGS = "pi-chat.settings";
@@ -315,7 +314,7 @@ export class ChatView {
 
   /**
    * A session command from the slash menu, the reply box or the session menu:
-   * new and compact run, resume and tree open their picker. False when Pi is busy.
+   * new and compact run, resume and tree open their picker, login asks its questions in the ask card. False when Pi is busy.
    */
   runSession(action, instructions, cx) {
     const pi = target();
@@ -327,6 +326,7 @@ export class ChatView {
     }
     if (action === "resume") this.picker.open("sessions", feedFor(pi), cx);
     else if (action === "tree") this.picker.open("tree", feedFor(pi), cx);
+    else if (action === "login") this.command({ type: "login", provider: instructions }, cx);
     else this.sessionCommand(action === "compact" && instructions ? { type: "session", action, instructions } : { type: "session", action }, cx);
     return true;
   }
@@ -464,16 +464,6 @@ export class ChatView {
   changeLook(change, cx) {
     const look = chatSettings({ ...chatSettings(shared(SETTINGS)), ...change });
     setShared(SETTINGS, look);
-    if ("accent" in change || "ground" in change) {
-      cx.spawn(async (cx) => {
-        try {
-          await applyLook(look);
-        } catch {
-          this.notice = "The colours could not be saved to settings.json.";
-          cx.notify();
-        }
-      });
-    }
     cx.notify();
   }
 
@@ -484,7 +474,6 @@ export class ChatView {
       // The press that closes the panel also lands here: that click must not open it again.
       const reopens = !this.panelOpen && Date.now() - this.panelClosedAt < REOPEN;
       this.panelOpen = !this.panelOpen && !reopens;
-      if (this.panelOpen) this.panel.opened(look);
       cx.notify();
     });
     const close = (cx) => {
@@ -591,7 +580,7 @@ export class ChatView {
     const back = headerButton(t, "pi-chat-back", icon("arrow-left"), "Back to Pi's conversation", false, (cx) => this.closeChild(cx));
     const title = h_flex().flex_shrink(1).min_w(0).gap(8).items_center()
       .child(back)
-      .child(div().flex_none().font_family("Geist Mono").text_size(12).text_color(t.muted).child(child.agent))
+      .child(div().flex_none().font_family(mono()).text_size(12).text_color(t.muted).child(child.agent))
       .child(div().flex_shrink(1).min_w(0).truncate().font_medium().child(child.title || "Subagent"));
     const header = div().h(HEADER_HEIGHT).flex_none().child(piHeader(t, pi, title, [viewSwitch(t, "chat", (mode) => chooseView(pi, mode))]));
     const task = childTask(feed.chat);
@@ -600,7 +589,7 @@ export class ChatView {
       .when(Boolean(task), (el) => el.child(icon("spinner", 12).spin(900)).child(div().text_color(t.foreground).child("Running")))
       .when(ended, (el) => el.child(div().child("Finished")))
       .child(div().flex_1().min_w(0).truncate().child(task ? "Read only. Pi gets its report when it ends." : "Read only."))
-      .child(div().flex_none().font_family("Geist Mono").text_size(12).child("Esc to go back"));
+      .child(div().flex_none().font_family(mono()).text_size(12).child("Esc to go back"));
     const body = feed.reads === 0 && feedSilent(feed)
       ? silentMachine(t, pi.machine, () => chooseView(pi, "terminal"))
       : this.conversation(t, look, feed, zoom);

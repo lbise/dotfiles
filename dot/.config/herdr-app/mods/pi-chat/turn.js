@@ -10,7 +10,7 @@ import { STEP_CELL, stepCell } from "./cells.js";
 import { markdown } from "./markdown.js";
 import { fileDiff, liveTail, stepList, stepVerb } from "./steps.js";
 import { subagentNote } from "./subagents.js";
-import { MONO, icon, monoLine } from "./ui.js";
+import { mono, icon, monoLine } from "./ui.js";
 
 // What a work line holds besides its cells: the words, the chevron, the count.
 const LINE_REST = 250;
@@ -124,7 +124,7 @@ function tip(t, step) {
     .border_1()
     .border_color(t.border)
     .shadow_lg()
-    .font_family(MONO)
+    .font_family(mono())
     .text_size(12)
     .text_color(t.foreground)
     .child(monoLine([`${stepVerb(step)} ${step.label}`, step.ok === false ? "failed" : "", took].filter(Boolean).join(" · ")));
@@ -157,7 +157,7 @@ function cells(ui, turn) {
       .when(hovered, (el) => el.child(div().absolute().top(1).left(0).w(STEP_CELL.width + 2).h(STEP_CELL.height + 2).rounded(2.5).border_1().border_color(t.foreground)));
     return Popup.new(`${id}-tip`, body).anchor("bottom_center").when(hovered, (el) => el.content(tip(t, step)));
   });
-  const count = hidden ? [div().flex_none().font_family(MONO).text_size(12).text_color(t.muted).child(`+${hidden}`)] : [];
+  const count = hidden ? [div().flex_none().font_family(mono()).text_size(12).text_color(t.muted).child(`+${hidden}`)] : [];
   return h_flex().flex_none().items_center().children([...count, ...shown]);
 }
 
@@ -172,7 +172,7 @@ function workLine(ui, turn, open) {
     .text_color(t.muted)
     .when(turn.steps.length || turn.narration.length, (el) => el.cursor_pointer().on_click((_event, cx) => chat.toggleTurn(turn.key, cx)));
   const activity = ui.look.activity === "cells" && turn.steps.length ? [cells(ui, turn)] : [];
-  const figure = (text) => div().flex_none().font_family(MONO).text_size(12).child(text);
+  const figure = (text) => div().flex_none().font_family(mono()).text_size(12).child(text);
   // What it does right now is the tail's to say (liveTail, under this line).
   if (turn.live) {
     return line
@@ -220,7 +220,7 @@ function fileRow(t, turn, file, counts, line, chat, rowKey) {
         .text_color(t.muted)
         .when(opens, (el) => el.cursor_pointer().hover((s) => s.bg(t.surface)).on_click((_event, cx) => chat.toggleStep(id, cx, rowKey)))
         .child(icon(opens ? (open ? "chevron-down" : "chevron-right") : "file", 13))
-        .child(div().flex_1().min_w(0).truncate().font_family(MONO).text_size(12).child(monoLine(file.path)))
+        .child(div().flex_1().min_w(0).truncate().font_family(mono()).text_size(12).child(monoLine(file.path)))
         .child(counts(file.added, file.removed)),
     )
     .when(diff !== null, (el) => el.child(div().pr(12).child(diff)));
@@ -233,7 +233,7 @@ function files(t, turn, chat, rowKey) {
     h_flex()
       .flex_none()
       .gap(8)
-      .font_family(MONO)
+      .font_family(mono())
       .text_size(12)
       .child(div().text_color(t.ansi2).child(`+${plus}`))
       .when(minus > 0, (el) => el.child(div().text_color(t.ansi1).child(`−${minus}`)));
@@ -263,9 +263,12 @@ function quiet(t, text) {
 }
 
 const pad = (n) => String(n).padStart(2, "0");
-const stamp = (ms) => {
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// Today's answers by their time alone; older ones add the day.
+const stamp = (ms, now = new Date()) => {
   const d = new Date(ms);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.toDateString() === now.toDateString() ? time : `${MONTHS[d.getMonth()]} ${d.getDate()} ${time}`;
 };
 
 // Under a finished answer: copy, fork from it, and when, by which model, at what cost.
@@ -300,7 +303,7 @@ function answerFooter(ui, id, turn) {
     .text_color(t.muted)
     .child(button("copy", copied ? "check" : "copy", copied ? "Copied" : "Copy the answer", (cx) => pointer.copy(id, turn.answer, cx)))
     .when(!ui.readOnly && Boolean(turn.lastId), (el) => el.child(button("fork", "branch", "Fork a new session from here", (cx) => chat.forkAt(turn.lastId, cx))))
-    .when(meta.length > 0, (el) => el.child(div().pl(6).min_w(0).truncate().font_family(MONO).text_size(11.5).child(monoLine(meta.join(" · ")))));
+    .when(meta.length > 0, (el) => el.child(div().pl(6).min_w(0).truncate().font_family(mono()).text_size(11.5).child(monoLine(meta.join(" · ")))));
 }
 
 const NOTES = { compaction: "Context compacted.", branch: "Came back from another branch." };

@@ -55,7 +55,7 @@ test("the slash menu: session commands first, then by how well the name matches"
     { name: "review", description: "Review a new change", kind: "prompt" },
     { name: "skill:triage", description: "Triage issues", kind: "skill" },
   ];
-  assert.deepEqual(slashItems("", commands).map((item) => item.name), ["new", "compact", "resume", "tree", "reload", "skill:tdd", "review", "skill:triage"]);
+  assert.deepEqual(slashItems("", commands).map((item) => item.name), ["new", "compact", "resume", "tree", "reload", "login", "skill:tdd", "review", "skill:triage"]);
   assert.deepEqual(slashItems("t", commands).map((item) => item.name), ["tree", "skill:tdd", "skill:triage", "compact"]);
   assert.deepEqual(slashItems("new", commands).map((item) => item.name), ["new", "review"]);
   assert.deepEqual(slashItems("zz", commands), []);
@@ -71,6 +71,7 @@ test("a reply that is a session command", () => {
   assert.deepEqual(sessionCommand(" /compact keep the API notes \n"), { action: "compact", instructions: "keep the API notes" });
   assert.deepEqual(sessionCommand("/tree"), { action: "tree", instructions: "" });
   assert.deepEqual(sessionCommand("/reload"), { action: "reload", instructions: "" });
+  assert.deepEqual(sessionCommand("/login anthropic"), { action: "login", instructions: "anthropic" });
   assert.equal(sessionCommand("/new thing"), null);
   assert.equal(sessionCommand("/newer"), null);
   assert.equal(sessionCommand("please /new"), null);

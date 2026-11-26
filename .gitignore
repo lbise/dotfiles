@@ -17,3 +17,5 @@ dot/.config/opencode/tui.jsonc
 dot/.config/herdr-app/mods/*/*.d.ts
 dot/.config/herdr-app/mods/*/jsconfig.json
 **/.impeccable
+# Fonts scripts/herdr-app-fonts downloads
+dot/.config/herdr-app/mods/leo-fonts/fonts/

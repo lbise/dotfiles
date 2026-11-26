@@ -15,9 +15,10 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
 
-import { createAsker, describeAnswer, MAX_QUESTIONS, readQuestions } from "./ask.ts";
+import { createAsker, describeAnswer, MAX_QUESTIONS, type Question, readQuestions } from "./ask.ts";
 import { type Command, takeInbox } from "./inbox.ts";
 import { type SessionInfo, sessionItems, treeItems } from "./lists.ts";
+import { type LoginRuntime, runLogin } from "./login.ts";
 import { createPublisher, writeJsonAtomic } from "./publish.ts";
 import { type Step, stepKind, stepLabel } from "./steps.ts";
 
@@ -93,6 +94,13 @@ async function listSessions(cwd: string, sessionDir: string): Promise<SessionInf
 }
 
 type ModelRef = { provider: string; id: string };
+
+/** The device id some logins send (OpenAI's), from Pi's global settings as /login takes it. */
+async function deviceIdReader(cwd: string): Promise<() => string> {
+  const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
+  const settings = SettingsManager.create(cwd);
+  return () => settings.getOrCreateDeviceId();
+}
 
 /**
  * The scope the chat last set, kept for the whole process: Pi resolves its scope only at startup and
@@ -173,7 +181,7 @@ export default function (pi: ExtensionAPI) {
 }
 
 /** Wires the extension to the state directory `dir`. Nothing is written until a session with a UI starts. */
-export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions, saveScope = saveEnabledModels) {
+export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions, saveScope = saveEnabledModels, deviceId = deviceIdReader) {
   const inboxDir = join(dir, "inbox");
 
   /** Set while a session with a UI runs; everything else is a no-op without it. */
@@ -201,6 +209,7 @@ export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions,
   let scanning = false;
   let rescan = false;
   let toolRegistered = false;
+  let loggingIn = false;
 
   const publisher = createPublisher(join(dir, "state.json"), build, (err) => {
     error = short(err); // not fail(): a write that keeps failing must not reschedule itself
@@ -341,6 +350,27 @@ export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions,
       case "answer":
         asker.answer(command.id, command.value); // false for an id that already got its answer: nothing to do
         return;
+      case "login": {
+        if (loggingIn) throw new Error("login: a login is already running");
+        if (asker.current()) throw new Error("login: answer the open question first");
+        // shortcut: Pi gives extensions no login API, so this takes the runtime Pi's own /login uses from behind
+        // ctx.modelRegistry (a private field); drop it once Pi exposes login to extensions.
+        const runtime = (c.modelRegistry as any).runtime as LoginRuntime | undefined;
+        if (typeof runtime?.login !== "function") throw new Error("login: this Pi has no login the chat can reach; run /login in Pi");
+        const getDeviceId = await deviceId(c.cwd);
+        const ask = (questions: Question[], signal?: AbortSignal) => asker.ask(c.ui, questions, signal);
+        loggingIn = true;
+        // Not awaited: the inbox must stay free for the answers to its questions.
+        void runLogin(runtime, ask, typeof command.provider === "string" ? command.provider : "", getDeviceId)
+          .then(async (name) => {
+            if (name) await ask([{ question: `Logged in to ${name}`, context: "Its models are in the model picker.", options: [{ label: "OK" }], multi: false }]);
+          })
+          .catch(fail)
+          .finally(() => {
+            loggingIn = false;
+          });
+        return;
+      }
       case "draft":
         c.ui.setEditorText(typeof command.text === "string" ? command.text : "");
         return;

@@ -6,7 +6,7 @@
 
 import { EditorState } from "gpui-base";
 import { theme } from "herdr";
-import { asCode, codeFont } from "./ui.js";
+import { asCode, mono } from "./ui.js";
 
 const KEPT = 160;
 const LANGUAGES = { ts: "js", tsx: "js", typescript: "js", javascript: "js", jsx: "js", mjs: "js", cjs: "js", sh: "bash", shell: "bash", zsh: "bash", console: "bash", py: "python", yml: "yaml", jsonc: "json", toml: "yaml", h: "c", hpp: "cpp", "c++": "cpp" };
@@ -53,7 +53,7 @@ export class CodeViews {
       }
       if (view) view.state.release();
       this.views.delete(id);
-      const state = EditorState.new({ language, value: asCode(code), readonly: true, line_numbers: false, folding: false, soft_wrap: wrap, font_family: codeFont(), font_size: 12.5, syntax: syntax(t) });
+      const state = EditorState.new({ language, value: asCode(code), readonly: true, line_numbers: false, folding: false, soft_wrap: wrap, font_family: mono(), font_size: 12.5, syntax: syntax(t) });
       this.views.set(id, { state, code, language, wrap, colours: t.ansi4 });
     }
     this.wanted.clear();

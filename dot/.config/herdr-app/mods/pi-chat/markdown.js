@@ -4,7 +4,7 @@
 import { div } from "gpui-kit";
 import { Editor, TextView, v_flex } from "gpui-base";
 import { copyButton, hoverArea } from "./copy.js";
-import { codeFont, mix, monoLine } from "./ui.js";
+import { mono, mix, monoLine } from "./ui.js";
 import { wrappedRows } from "./model/wrap.js";
 import { blocks } from "./model/fences.js";
 
@@ -37,7 +37,7 @@ function codeBlock(t, id, code, info, pointer, views, width) {
             .py(12)
             .h(height + 24)
             .overflow_hidden()
-            .font_family(codeFont())
+            .font_family(mono())
             .text_size(12.5)
             .line_height(LINE / 12.5)
             .text_color(t.foreground)

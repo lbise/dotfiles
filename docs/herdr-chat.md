@@ -129,7 +129,7 @@ The list is `pi.getCommands()`: skills, prompt templates and the slash commands 
 (`command`). `name` has no leading slash; `description` is `""` when there is none. Pi's built-in
 commands (`/new`, `/compact`, `/model`, ...) are not listed: Pi does not expose them to extensions and
 a `prompt` cannot run them; `/new`, `/compact`, `/resume` and `/tree` are the inbox's `session`
-commands. To run a listed one, send `{ "type": "prompt", "text": "/skill:tdd …" }`.
+commands, `/login` its `login` command. To run a listed one, send `{ "type": "prompt", "text": "/skill:tdd …" }`.
 
 ### `inbox/` (mod writes, extension reads)
 
@@ -149,6 +149,7 @@ made the name does not matter. A command that cannot run sets `state.error`.
 { "type": "scope", "models": [ { "provider": "…", "id": "…" } ] } // the models Ctrl+P cycles through, saved as `enabledModels` in Pi's global settings; none or all is no scope
 { "type": "answer", "id": "a1", "value": [ { "selected": ["Lime"], "text": "darker" } ] }  // one reply per question, or null to dismiss; ignored when id is not the pending ask
 { "type": "draft", "text": "…" }                                  // set Pi's input box
+{ "type": "login", "provider": "copilot" }                       // like /login [provider]; see Login below
 { "type": "session", "action": "new" }                          // like /new
 { "type": "session", "action": "reload" }                       // like /reload
 { "type": "session", "action": "compact", "instructions": "…" }  // like /compact [instructions]; instructions optional
@@ -176,6 +177,26 @@ Pi's own `/fork`, `/clone`, `/reload`) Pi restarts the extension: `state.json` a
 when the usage extension reports again. Commands still in the same inbox scan after a `new` or
 `resume` are dropped. After `new`, the new session takes the model and thinking level last selected in this
 Pi process (by the chat or Pi's own keys) instead of Pi's defaults.
+
+### Login
+
+`login` runs Pi's `/login` with its prompts asked as `ask` questions, so they show in the chat's ask
+card and in Pi's TUI at once (the first answer wins). `provider` (optional) keeps the providers whose
+id or name holds it, only the one whose id it is when there is one. With several left, the first
+question picks one: each provider's account login (`Name · account`) and API key login (`Name · API
+key`). Pi's prompts follow (a select's options; a text, secret or code prompt as a question without
+options, answered in the user's own words); what Pi shows meanwhile (the sign-in link, a device code)
+is in their `context`, and while Pi waits on the browser or a device code a `Log in to <name>`
+question offers `Cancel login`. Dismissing a question cancels the login; a failure sets `state.error`.
+A successful login refreshes that provider's models and ends with a `Logged in to <name>` question
+(`OK`). The command returns at once, so the inbox stays free for the answers; it is refused while a
+question is open or another login runs.
+
+A secret (an API key) is typed into the ask card in clear and travels in an inbox file, as an answer does.
+Pi gives extensions no login API: the extension uses the runtime behind `ctx.modelRegistry`, a
+private field of Pi's, and reports an error when a Pi version no longer has it. An account login's
+browser redirect goes to a port on Pi's machine; on a remote machine paste the redirect URL into
+the question instead, as in Pi's TUI.
 
 ### `sessions.json` (extension writes on a `list` request)
 

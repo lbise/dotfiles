@@ -709,7 +709,7 @@ export default class Review extends View {
       ));
   }
 
-  button(t, id, content, action, { on = false, title } = {}) {
+  button(t, id, content, action, { on = false, title, tip } = {}) {
     return h_flex()
       .id(id)
       .h(24)
@@ -725,6 +725,7 @@ export default class Review extends View {
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop)
       .on_click((_e, cx) => { action(cx); cx.notify(); })
+      .when(Boolean(tip), (el) => el.tooltip(tip))
       .child(content)
       .when(Boolean(title), (el) => el.child(title));
   }
@@ -737,6 +738,7 @@ export default class Review extends View {
     const segment = (mode, label) =>
       div()
         .id(`review-mode-${mode}`)
+        .min_w(0)
         .px(8)
         .h(20)
         .flex()
@@ -747,39 +749,30 @@ export default class Review extends View {
         .when(st.mode !== mode, (el) => el.text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground)))
         .on_click((_e, cx) => this.setMode(mode, cx))
         .child(label);
+    // Shown, the Branch segment names its base and picks another.
+    const comparing = st.mode === "branch" && Boolean(this.repo);
+    const branch = comparing
+      ? segment("branch", h_flex().min_w(0).gap(3).items_center().child(div().min_w(0).truncate().child(`vs ${st.base || "…"}`)).child(icon("chevron-down", 10)))
+        .flex_none().max_w(170).cursor_pointer().tooltip("Compare against another branch").on_click((_e, cx) => this.pickBase(cx))
+      : segment("branch", "Branch");
+    // One row: the repo and branch are the space's (pane header), the file count is the list's,
+    // and an error shows in the list.
+    const narrow = st.split && !this.splitShown();
     const top = h_flex()
       .h(36)
       .px(10)
       .gap(6)
       .items_center()
-      .child(h_flex().p(2).rounded(7).bg(t.surface).child(segment("changes", "Changes")).child(segment("branch", "Branch")))
+      .child(h_flex().min_w(0).p(2).rounded(7).bg(t.surface).child(segment("changes", "Changes").flex_none()).child(branch))
       .child(div().flex_1())
-      .child(this.button(t, "review-split", icon("split-right"), () => this.save({ split: !st.split }), { on: st.split }))
-      .child(this.button(t, "review-refresh", icon("refresh"), (cx) => this.refresh(cx, true)))
-      .when(this.expandable(), (el) => el.child(this.button(t, "review-max", icon(this.expanded() ? "unzoom" : "zoom"), () => this.toggleExpand())));
-    const info = h_flex()
-      .h(24)
-      .px(12)
-      .pb(6)
-      .gap(8)
-      .items_center()
-      .text_size(11)
-      .text_color(t.dim)
-      .child(div().min_w(0).truncate().child(this.repo ? `${this.repo.root.split("/").pop()} · ${this.repo.branch}` : this.error || (this.loading ? "Loading…" : "No folder")))
-      .when(st.mode === "branch" && Boolean(this.repo), (el) =>
-        el.child(
-          h_flex().id("review-base").gap(3).px(5).rounded(4).border_1().border_color(t.border).cursor_pointer().hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => this.pickBase(cx))
-            .child(`vs ${st.base || "…"}`)
-            .child(icon("chevron-down", 10)),
-        ),
-      )
-      .child(div().flex_1())
-      .child(`${this.files.length} files`)
-      .child(div().text_color(t.ansi2).child(`+${add}`))
-      .child(div().text_color(t.ansi1).child(`−${del}`))
-      .when(this.files.length > 0, (el) => el.child(`${seen}/${this.files.length} viewed`));
-    return v_flex().flex_none().border_b(1).border_color(t.border).bg(t.chrome).child(top).child(info);
+      .when(this.files.length > 0, (el) => el.child(h_flex().id("review-totals").flex_none().gap(6).text_size(11)
+        .tooltip(`${this.files.length} files, ${seen} viewed`)
+        .child(div().text_color(t.ansi2).child(`+${add}`))
+        .child(div().text_color(t.ansi1).child(`−${del}`))))
+      .child(this.button(t, "review-split", icon("split-right"), () => this.save({ split: !st.split }), { on: st.split && !narrow, tip: narrow ? "Split (too narrow here)" : "Split" }))
+      .child(this.button(t, "review-refresh", icon("refresh"), (cx) => this.refresh(cx, true), { tip: "Refresh" }))
+      .when(this.expandable(), (el) => el.child(this.button(t, "review-max", icon(this.expanded() ? "unzoom" : "zoom"), () => this.toggleExpand(), { tip: this.expanded() ? "Restore" : "Maximize" })));
+    return v_flex().flex_none().border_b(1).border_color(t.border).bg(t.chrome).child(top);
   }
 
   basePicker(t) {
@@ -889,7 +882,6 @@ export default class Review extends View {
     const view = this.view;
     const file = view?.file;
     if (!file) return div();
-    const st = this.store();
     const seen = this.viewed(file);
     return h_flex()
       .h(30)
@@ -900,16 +892,17 @@ export default class Review extends View {
       .border_b(1)
       .border_color(t.border)
       .bg(t.chrome)
-      .child(div().min_w(0).truncate().text_size(12).child(file.old !== file.path ? `${file.old} → ${file.path}` : file.path))
-      .child(this.button(t, "review-copy-path", icon("copy", 12), (cx) => this.copyPath(cx)))
-      .when(file.status !== "D", (el) => el.child(this.button(t, "review-nvim", icon("nvim", 12), (cx) => this.openEditor(cx))))
-      .child(div().flex_1())
-      .child(this.button(t, "review-prev-hunk", icon("arrow-up", 12), () => this.jumpHunk(-1)))
-      .child(this.button(t, "review-next-hunk", icon("arrow-down", 12), () => this.jumpHunk(1)))
+      // The name stays whole; the folder gives way.
+      .child(h_flex().id("review-path").flex_1().min_w(0).text_size(12).tooltip(file.old !== file.path ? `${file.old} → ${file.path}` : file.path)
+        .child(div().min_w(0).truncate().text_color(t.dim).child(file.path.includes("/") ? file.path.replace(/[^/]*$/, "") : ""))
+        .child(div().flex_none().max_w(220).truncate().child(file.path.split("/").pop())))
+      .child(this.button(t, "review-copy-path", icon("copy", 12), (cx) => this.copyPath(cx), { tip: "Copy path" }))
+      .when(file.status !== "D", (el) => el.child(this.button(t, "review-nvim", icon("nvim", 12), (cx) => this.openEditor(cx), { tip: "Open in Neovim" })))
+      .child(this.button(t, "review-prev-hunk", icon("arrow-up", 12), () => this.jumpHunk(-1), { tip: "Previous change" }))
+      .child(this.button(t, "review-next-hunk", icon("arrow-down", 12), () => this.jumpHunk(1), { tip: "Next change" }))
       .when(Boolean(view.newLines), (el) => el.child(this.button(t, "review-full", "Full file", () => this.toggleFull(), { on: view.folds === "all" })))
       .when(view.rows.length > 0, (el) => el.child(this.button(t, "review-ask", "Ask", () => this.askAbout(null))))
-      .child(this.button(t, "review-viewed", seen ? icon("check", 12) : "", () => this.toggleViewed(file), { on: seen, title: "Viewed" }))
-      .when(st.split && !this.splitShown(), (el) => el.child(div().text_size(11).text_color(t.dim).child("too narrow to split")));
+      .child(this.button(t, "review-viewed", seen ? icon("check", 12) : "", () => this.toggleViewed(file), { on: seen, title: "Viewed" }));
   }
 
   diff(t) {

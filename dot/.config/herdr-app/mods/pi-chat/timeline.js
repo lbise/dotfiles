@@ -37,7 +37,7 @@ export class Timeline {
 
   /** The newest row is out of view. */
   get away() {
-    return !this.following && this.total - this.view - this.top > 2;
+    return !this.following && this.total - this.view - this.clamp(this.top) > 2;
   }
 
   follow() {
@@ -78,7 +78,7 @@ export class Timeline {
     }
     this.held = false;
     this.revealing = null;
-    this.top = this.clamp(this.top - dy);
+    this.top = this.clamp(this.clamp(this.top) - dy);
     if (this.top >= this.total - this.view - 2) this.follow();
   }
 
@@ -123,7 +123,9 @@ export class Timeline {
       total += this.height(items[i]);
     }
     this.total = total;
-    if (!this.following) this.top = this.clamp(this.top);
+    // Drawn within bounds, but kept: back from another conversation, the first frame has that one's
+    // view height (this one's comes after it is drawn), and clamping to it would move the place up.
+    let top = this.clamp(this.top);
 
     const shown = [];
     let first = 0;
@@ -131,12 +133,12 @@ export class Timeline {
       let i = items.length;
       for (let used = 0; i > 0 && used < this.view + MARGIN; ) used += this.height(items[--i]);
       for (; i < items.length; i++) shown.push(i);
-      this.top = Math.max(0, total - this.view);
+      this.top = top = Math.max(0, total - this.view);
     } else {
       let i = 0;
-      while (i < items.length && offsets[i] + this.height(items[i]) < this.top - MARGIN) i++;
+      while (i < items.length && offsets[i] + this.height(items[i]) < top - MARGIN) i++;
       first = i < items.length ? offsets[i] : 0;
-      for (; i < items.length && offsets[i] < this.top + this.view + MARGIN; i++) shown.push(i);
+      for (; i < items.length && offsets[i] < top + this.view + MARGIN; i++) shown.push(i);
     }
     this.offsets = new Map(shown.map((i) => [items[i].key, offsets[i]]));
 
@@ -173,7 +175,7 @@ export class Timeline {
     const column = v_flex().absolute().left(0).right(0).children(shown.map((i) => measured(items[i])));
     const scrolls = total > this.view && this.view > 0;
     const thumbHeight = scrolls ? Math.max(28, (this.view * this.view) / total) : 0;
-    const thumbTop = scrolls ? ((this.view - thumbHeight) * this.top) / Math.max(1, total - this.view) : 0;
+    const thumbTop = scrolls ? ((this.view - thumbHeight) * top) / Math.max(1, total - this.view) : 0;
     return div()
       .id("pi-chat-timeline")
       .relative()
@@ -188,7 +190,7 @@ export class Timeline {
         cx.notify();
       })
       .on_scroll_wheel((event, cx) => this.wheel(event, cx))
-      .child(this.following ? column.bottom(0) : column.top(first - this.top))
+      .child(this.following ? column.bottom(0) : column.top(first - top))
       .when(scrolls, (el) => el.child(div().absolute().right(3).top(thumbTop).w(4).h(thumbHeight).rounded(2).bg(thumb)));
   }
 }
