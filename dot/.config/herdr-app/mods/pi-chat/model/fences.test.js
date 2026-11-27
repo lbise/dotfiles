@@ -16,9 +16,10 @@ test("fenced blocks", () => {
   ]);
   // A fence with text after it does not close the block.
   assert.deepEqual(blocks("```md\n```js\n```"), [{ code: true, text: "```js", info: "md" }]);
-  // Still being written: runs to the end.
+  // Still being written: runs to the end, open.
   assert.deepEqual(blocks("a\n```\nx"), [
     { code: false, text: "a" },
-    { code: true, text: "x", info: "" },
+    { code: true, text: "x", info: "", open: true },
   ]);
+  assert.deepEqual(blocks("```mermaid\ngraph TD\n```"), [{ code: true, text: "graph TD", info: "mermaid" }]);
 });

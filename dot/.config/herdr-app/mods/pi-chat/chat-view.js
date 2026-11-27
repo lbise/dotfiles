@@ -15,6 +15,7 @@ import { DiffViews } from "./diff/view.js";
 import { uploadFile } from "./attach.js";
 import { editInNeovim } from "./editor.js";
 import { loadImages } from "./images.js";
+import { loadDiagrams } from "./diagrams.js";
 import { Composer } from "./composer.js";
 import { SharedDraft } from "./draft.js";
 import { childFeedFor, feedFor, feedFree, feedLive, feedSilent, readCommands, readFeed, sendCommand } from "./feeds.js";
@@ -113,6 +114,7 @@ export class ChatView {
     followFocus(cx);
     if (this.code.make()) cx.notify();
     loadImages(cx);
+    loadDiagrams(cx);
     const pi = target();
     const shown = Boolean(pi) && shownView() === "chat";
     if ((shown ? pi.key : "") !== (this.shown ? this.shown.key : "")) {

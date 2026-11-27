@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Build the Mermaid renderer the Pi chat draws ```mermaid blocks with:
+# dot/.config/herdr-app/mods/pi-chat/mermaid/beautiful-mermaid.js, one ES module
+# of the beautiful-mermaid npm package and what it needs (elkjs, entities).
+#
+# Usage: scripts/herdr-app-build-mermaid [version]   (default: the one below)
+# Needs node and npm. Re-run to upgrade; the patches below fail loudly when the code they patch moved.
+set -Eeuo pipefail
+
+VERSION=${1:-1.1.3}
+
+repo_dir="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+out="$repo_dir/dot/.config/herdr-app/mods/pi-chat/mermaid/beautiful-mermaid.js"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+(cd "$work" && npm init -y >/dev/null && npm install --silent --no-audit --no-fund "beautiful-mermaid@$VERSION" esbuild@0.25 >/dev/null)
+# Whitespace and syntax only: renaming would call a variable `of`, which Herdr's QuickJS cannot parse in a for head.
+(cd "$work" && npx esbuild node_modules/beautiful-mermaid/dist/index.js --bundle --format=esm --platform=neutral \
+    --target=es2020 --minify-whitespace --minify-syntax --legal-comments=inline --log-level=warning --outfile=bundle.js)
+
+WORK="$work" VERSION="$VERSION" OUT="$out" node <<'NODE'
+const fs = require("fs");
+const path = require("path");
+const work = process.env.WORK;
+let code = fs.readFileSync(path.join(work, "bundle.js"), "utf8");
+// Patches for Herdr's QuickJS, each asserted to apply once.
+const patch = (from, to, why) => {
+  if (code.split(from).length !== 2) throw new Error(`patch no longer applies: ${why}`);
+  code = code.replace(from, to);
+};
+// ELK (GWT) looks for its global as window, global or self: none is the real one there.
+patch('var $wnd;typeof window<"u"?$wnd=window:typeof global2<"u"?$wnd=global2:typeof self<"u"&&($wnd=self);',
+  "var $wnd=globalThis;", "ELK's $wnd");
+code = code.replaceAll('typeof global<"u"?global:', 'typeof globalThis<"u"?globalThis:');
+// Object.prototype.toString is read-only there, so assigning it on a prototype throws: define it instead.
+patch("_.toString=function(){return this.Ib()}",
+  'Object.defineProperty(_,"toString",{value:function(){return this.Ib()},writable:!0,configurable:!0,enumerable:!0})',
+  "ELK's toString");
+// Herdr has no setTimeout (it throws). beautiful-mermaid runs ELK synchronously by catching its setTimeout(0)
+// calls while it starts, but puts setTimeout back before running them, and one of them calls it again: ELK
+// failed to start, and every later flowchart, state, class and ER diagram with it. Keep the stand-in until
+// the queue is empty, and leave nothing half-started when it throws.
+patch('function ensureElk(){if(elk)return;let pending=[],origSetTimeout=globalThis.setTimeout;globalThis.setTimeout=(fn,delay)=>delay===0?(pending.push(fn),0):origSetTimeout(fn,delay);let g=globalThis,hadSelf="self"in g,origSelf=g.self;hadSelf&&typeof g.document>"u"&&delete g.self,elk=new import_elk_bundled.default,hadSelf&&(g.self=origSelf),globalThis.setTimeout=origSetTimeout,pending.forEach(fn=>fn()),rawWorker=elk.worker.worker}',
+  'function ensureElk(){if(rawWorker)return;let pending=[],origSetTimeout=globalThis.setTimeout,g=globalThis,hadSelf="self"in g,origSelf=g.self;globalThis.setTimeout=(fn,delay)=>delay===0||delay===void 0?(pending.push(fn),0):origSetTimeout(fn,delay);try{hadSelf&&typeof g.document>"u"&&delete g.self;elk=new import_elk_bundled.default;hadSelf&&(g.self=origSelf);for(let i=0;i<pending.length;i++)pending[i]();rawWorker=elk.worker.worker}finally{hadSelf&&!("self"in g)&&(g.self=origSelf);globalThis.setTimeout=origSetTimeout}}',
+  "ensureElk without setTimeout");
+// A sequence diagram's note with <br/> lines was sized as one line, its width that of all the lines in a row.
+patch("let noteW=Math.max(SEQ.noteWidth,estimateTextWidth(note.text,FONT_SIZES.edgeLabel,FONT_WEIGHTS.edgeLabel)+SEQ.notePadX*2),noteH=FONT_SIZES.edgeLabel+SEQ.notePadY*2,",
+  "let noteM=measureMultilineText(note.text,FONT_SIZES.edgeLabel,FONT_WEIGHTS.edgeLabel),noteW=Math.max(SEQ.noteWidth,noteM.width+SEQ.notePadX*2),noteH=FONT_SIZES.edgeLabel+(noteM.lines.length-1)*noteM.lineHeight+SEQ.notePadY*2,",
+  "multi-line notes");
+// A flowchart node used in an edge before its definition (`A --> R` then `R["Radio"]`) kept the bare id as
+// its label; in Mermaid the definition wins.
+patch("function registerNode(graph,subgraphStack,node){!graph.nodes.has(node.id)&&graph.nodes.set(node.id,node),",
+  "function registerNode(graph,subgraphStack,node){let old=graph.nodes.get(node.id);old?(old.label=node.label,old.shape=node.shape):graph.nodes.set(node.id,node),",
+  "late node labels");
+const license = (pkg) => fs.readFileSync(path.join(work, "node_modules", pkg, fs.readdirSync(path.join(work, "node_modules", pkg)).find((f) => /^licen[cs]e/i.test(f))), "utf8").trim();
+const header = [
+  `// beautiful-mermaid ${process.env.VERSION} (https://github.com/lukilabs/beautiful-mermaid) with elkjs and entities, as one ES module.`,
+  "// Generated by scripts/herdr-app-build-mermaid: do not edit, re-run it.",
+  "/*",
+  `beautiful-mermaid:\n${license("beautiful-mermaid")}`,
+  `\nelkjs (EPL-2.0): https://github.com/kieler/elkjs`,
+  `\nentities:\n${license("entities")}`,
+  "*/",
+].join("\n");
+fs.mkdirSync(path.dirname(process.env.OUT), { recursive: true });
+// Which build drew a diagram: diagrams.js keys its cached SVGs with it, so a rebuild draws them again.
+const build = `${process.env.VERSION}+${require("crypto").createHash("sha256").update(code).digest("hex").slice(0, 8)}`;
+fs.writeFileSync(process.env.OUT, `${header}\n${code}\nexport const BUILD = "${build}";\n`);
+console.log(`${process.env.OUT}: ${Math.round(code.length / 1024)} KB`);
+NODE

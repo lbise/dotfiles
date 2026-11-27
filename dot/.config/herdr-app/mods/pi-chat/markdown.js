@@ -1,9 +1,11 @@
 // An answer: markdown in the reading font, its code blocks in the terminal font
-// with a copy button that shows while the pointer is on the block.
+// with a copy button that shows while the pointer is on the block. A finished
+// ```mermaid block shows as its diagram (diagrams.js), with a button for its code.
 
-import { div } from "gpui-kit";
-import { Editor, TextView, v_flex } from "gpui-base";
+import { div, image } from "gpui-kit";
+import { Editor, TextView, h_flex, v_flex } from "gpui-base";
 import { copyButton, hoverArea } from "./copy.js";
+import { asCode, diagramFor } from "./diagrams.js";
 import { mono, mix, monoLine } from "./ui.js";
 import { wrappedRows } from "./model/wrap.js";
 import { blocks } from "./model/fences.js";
@@ -15,7 +17,48 @@ const LINE = 20; // a code line, px
 const CHAR = 7.6; // a code character at 12.5 px, as steps.js
 const ROOM = 56; // a block's border and padding across, and the code view's own right margin, px
 
-function codeBlock(t, id, code, info, pointer, views, width) {
+/** The button that turns a mermaid block between its diagram and its code; shows with the copy button. */
+function viewButton(t, id, pointer, label) {
+  const key = `${id}:view`;
+  const button = hoverArea(div(), key, pointer).h(26).px(8).flex_none().flex().items_center().rounded(7).text_size(12);
+  if (!pointer.hovered.has(id) && !pointer.hovered.has(key)) return button;
+  return button
+    .cursor_pointer()
+    .bg(t.surface)
+    .border_1()
+    .border_color(t.border)
+    .text_color(t.muted)
+    .hover((s) => s.text_color(t.foreground))
+    .on_click((_event, cx) => {
+      if (asCode.has(id)) asCode.delete(id);
+      else asCode.add(id);
+      cx.notify();
+    })
+    .child(label);
+}
+
+// A mermaid block: its diagram, scaled down to fit; its code while drawing, when it is not
+// a diagram beautiful-mermaid draws, or when asked for.
+function diagramBlock(t, id, code, pointer, views, width) {
+  const bg = mix(t.background, t.surface, 0.5);
+  const d = diagramFor(code, bg, t.foreground);
+  if (d.status === "failed") return codeBlock(t, id, code, "mermaid", pointer, views, width);
+  if (d.status !== "ready" || asCode.has(id)) {
+    return codeBlock(t, id, code, "mermaid", pointer, views, width, d.status === "ready" ? viewButton(t, id, pointer, "Diagram") : null);
+  }
+  const scale = Math.min(1, Math.max(40, width - 30) / d.w);
+  return hoverArea(div(), id, pointer)
+    .relative()
+    .w_full()
+    .rounded(10)
+    .border_1()
+    .border_color(t.border)
+    .bg(bg)
+    .child(h_flex().w_full().py(14).justify_center().child(image(d.rel).w(d.w * scale).h(d.h * scale).flex_none()))
+    .child(h_flex().absolute().top(8).right(8).gap(6).child(viewButton(t, id, pointer, "Code")).child(copyButton(t, id, code, pointer, "Copy the code")));
+}
+
+function codeBlock(t, id, code, info, pointer, views, width, extra = null) {
   // Long lines wrap: the block is as tall as its code and never scrolls itself.
   const view = views.view(id, code, info, true);
   const lines = code.split("\n");
@@ -53,7 +96,7 @@ function codeBlock(t, id, code, info, pointer, views, width) {
           pointer.wheel(event, cx);
         }),
     )
-    .child(div().absolute().top(8).right(8).child(copyButton(t, id, code, pointer, "Copy the code")));
+    .child(h_flex().absolute().top(8).right(8).gap(6).when(Boolean(extra), (el) => el.child(extra)).child(copyButton(t, id, code, pointer, "Copy the code")));
 }
 
 /**
@@ -66,7 +109,9 @@ function codeBlock(t, id, code, info, pointer, views, width) {
  */
 export function markdown(t, id, text, pointer, views, width) {
   const parts = blocks(text).map((part, index) =>
-    part.code ? codeBlock(t, `${id}-code-${index}`, part.text, part.info, pointer, views, width) : TextView.markdown(`${id}-text-${index}`, part.text.replace(SOFT_BREAK, "$1  \n")).selectable(true),
+    part.code && part.info === "mermaid" && !part.open
+      ? diagramBlock(t, `${id}-code-${index}`, part.text, pointer, views, width)
+      : part.code ? codeBlock(t, `${id}-code-${index}`, part.text, part.info, pointer, views, width) : TextView.markdown(`${id}-text-${index}`, part.text.replace(SOFT_BREAK, "$1  \n")).selectable(true),
   );
   return v_flex().w_full().gap(12).text_size(15).line_height(1.6).text_color(t.foreground).children(parts);
 }
