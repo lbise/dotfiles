@@ -22,6 +22,16 @@ export function isLive(state) {
 }
 
 /**
+ * How many subagents Pi's last turn still waits on: the running ones while Pi itself idles
+ * (a background delegate lets the turn end before its subagent does). 0 while Pi works.
+ * @param {import("./protocol.js").State|null} state
+ */
+export function pendingSubagents(state) {
+  if (!state || isLive(state) || !Array.isArray(state.tasks)) return 0;
+  return state.tasks.filter((task) => task && typeof task.id === "string").length;
+}
+
+/**
  * @param {import("./transcript.js").Transcript} transcript
  * @param {import("./protocol.js").State|null} state The parsed state.json; null when Pi is not there.
  * @returns {{ turns: Turn[], live: boolean }} `turns`

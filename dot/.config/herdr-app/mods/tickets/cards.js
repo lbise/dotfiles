@@ -1,10 +1,11 @@
 // The Tickets mod's props.view "cards" (layouts/leo-tickets.json's sidebar, under leo-sidebar's Work list):
-// "No home yet", my Redmine tickets In Progress that no andromeda folder works on (work.js). A click opens
+// "No home yet", my Redmine tickets In Progress that claim no clone (work.js). A click opens
 // one in the Tickets side panel (shared "tickets.open", then tickets.open: main.js). The block sizes itself
 // to its rows, 0px when there are none.
 // The block is always in the layout, so it also probes stale machines through shared "machines.reports" as the
-// Machines mod does (probe.py from mods/machines, hosts from shared "machines.hosts"), merges the reports
-// into shared "tickets.work", and names the space where a ticket is worked on "#id subject" (space.rename),
+// Machines mod does (probe.py from mods/machines; the ticket machines, main.js hosts(): the laptop, which only this
+// block probes, and shared "machines.hosts"), merges the reports
+// into shared "tickets.work", and names the space in a clone a ticket claims "#id subject" (space.rename; no other),
 // which the Work list reads.
 // shortcut: Machines and this block can probe the same stale host at once (each knows only its own
 // probes); share a "probing since" mark if the double probes matter.
@@ -12,13 +13,12 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, exec, panes, readTextFile, run, setShared, settings, shared, spaces, theme } from "herdr";
-import { merge, model } from "./work.js";
+import { merge } from "./work.js";
 
 export const OPEN = "tickets.open"; // { key, at }: the ticket a card asked the side panel to show
 const SETTLE_MS = 80; // as leo-tabs: a mod shown by a layout change hears commands once drawn
 
 const REPORTS = "machines.reports";
-const HOSTS = "machines.hosts";
 const WORK = "tickets.work";
 export const TICK_MS = 20 * 1000; // how often stale reports, the list's age and space names are checked
 const POLL_MS = 3 * 60 * 1000; // as Machines: a report this old is probed again
@@ -50,7 +50,7 @@ export class CardsView {
       this.script ||= await readTextFile(`${appHome()}/mods/machines/probe.py`);
       if (!this.script) return;
       const reports = /** @type {Record<string, any>} */ (shared(REPORTS) || {});
-      for (const { host, name } of /** @type {any[]} */ (shared(HOSTS) || [])) {
+      for (const { host, name } of this.tickets.hosts().values()) {
         if (name && !this.probing.has(host) && Date.now() - (reports[host]?.at || 0) >= POLL_MS) this.probe(host, name, cx);
       }
     });
@@ -96,12 +96,12 @@ export class CardsView {
     return this.tickets.shown().find((s) => s.kind === "redmine");
   }
 
-  /** Every ticket with live work (its folder, machine and space there), then those In Progress with no folder. */
+  /** Every claimed clone (its ticket, folder, machine and space there), then the tickets In Progress with no claim. */
   cards() {
     const source = this.source();
     const list = (source && this.tickets.results[source.name]?.value) || [];
     const byId = new Map(list.map((x) => [String(x.ref), x]));
-    const hosts = new Map(/** @type {any[]} */ (shared(HOSTS) || []).map((h) => [h.host, h]));
+    const hosts = this.tickets.hosts();
     const all = spaces(), every = panes();
     // A space is in a folder when it starts there or one of its terminals is there now.
     const isIn = (s, root) => {
@@ -109,13 +109,11 @@ export class CardsView {
       return inside(s.folder, root) || every.some((p) => tabs.has(p.tab) && inside(p.cwd, root));
     };
     const out = [];
-    for (const w of Object.values(model(shared(WORK), shared(REPORTS)))) {
-      // Released machines keep their reports: only listed ones count.
-      const live = w.folders.filter((f) => f.live && hosts.has(f.host));
-      if (!live.length) continue;
-      const folder = live[0], machine = hosts.get(folder.host);
+    for (const [key, id] of Object.entries(/** @type {any} */ (shared(WORK))?.claims || {})) {
+      const at = key.indexOf(":"), folder = { host: key.slice(0, at), root: key.slice(at + 1) }, machine = hosts.get(folder.host);
+      if (!machine) continue; // released machines keep their claims: only listed ones count
       const space = machine.name ? all.find((s) => s.machine === machine.name && isIn(s, folder.root)) : null;
-      out.push({ id: w.id, ticket: byId.get(w.id), folder, machine, space });
+      out.push({ id, ticket: byId.get(id), folder, machine, space });
     }
     for (const x of list) {
       if (x.status === IN_PROGRESS && !x.closed && !out.some((c) => c.id === String(x.ref))) out.push({ id: String(x.ref), ticket: x });

@@ -1,20 +1,29 @@
-// Ticket work: where each ticket was worked on (machine, andromeda folder, branches), its Pi sessions
+// Ticket work: where each ticket was worked on (machine, andromeda clone, branches), its Pi sessions
 // and its runs, from the Machines probes (shared "machines.reports", probe.py) and what was seen before
 // (shared "tickets.work"). Pure: tested in work.test.mjs.
-// A folder's ticket: a manual binding, else its branches (`<id>-...`, rom first, then the other repos),
-// else the ticket it was last on (a temp branch keeps it). Times are epoch seconds.
-// Also the helpers the ticket view's Work section needs: binding by hand, the repos to look for PRs in,
-// the tests list (with the PRs' buildbot runs, gitea.py), a command as one short line, reopening a session,
-// and Start work's: the branch name, the folder to suggest, why a folder is refused, the script it runs.
+// A folder's ticket (history): its branches (`<id>-...`, rom first, then the other repos), else its claim, else the
+// ticket it was last on (a temp branch keeps it). Times are epoch seconds.
+// Claims (spec's ## Claims) are the only thing that makes a clone busy: Start/Resume work claims the clone it uses until
+// the ticket is Resolved or closed in the Redmine list (listed()) or settled; a claimed clone is never offered to another.
+// Also the helpers the ticket view's Work section needs: the laptop (Herdr's WSL machine) and a machine's label, the
+// repos to look for PRs in, the tests list (with the PRs' buildbot runs, gitea.py), a command as one short line,
+// reopening a session, Start (and Resume) work's (spec's ## Words, ## Lifecycle): each machine's state and the clone it
+// picks (a new `~/andromeda-<n>` when none is free or unclaimed), the machine to suggest, why a clone is refused, the case and
+// branch, how Pi starts, the script it runs (cloning first for a new clone); and Settle's: why it waits, the `#id`
+// spaces it closes. The UI says machine and clone; "folder" here is a clone (`<host>:<root>`).
+// A settled ticket's folders are no longer live until Start/Resume work on it.
 //
 // State ("tickets.work"):
-//   bindings: { "<host>:<root>": id }                    folders bound by hand
+//   claims:   { "<host>:<root>": id }                    clones claimed by Start/Resume work (once `bindings`)
+//   migrated: true                                      once listed() claimed the In Progress tickets' clones
 //   last:     { "<host>:<root>": id }                    the ticket each folder was last on
 //   seen:     { id: { "<host>:<root>": { host, root, first, last, branches: { repo: branch } } } }
 //   journal:  [entry + { host, ticket }]                 journal entries (probe.py), deduped by (host, t, kind)
+//   settled:  { id: t }                                  tickets settled (Settle), until worked on again
 // shortcut: never pruned; prune closed tickets older than N months if shared.json grows too big.
+// shortcut: a ticket branch checked out again by hand after Settle does not unsettle it; Start/Resume work does.
 
-export const EMPTY = { bindings: {}, last: {}, seen: {}, journal: [] };
+export const EMPTY = { claims: {}, last: {}, seen: {}, journal: [], settled: {} };
 
 /** The ticket a branch names ("1234-dmtx-x" → "1234"), or null. */
 export const ticketOf = (branch) => /^(\d+)-/.exec(branch || "")?.[1] || null;
@@ -33,12 +42,16 @@ export const keyOf = (host, root) => `${host}:${root}`;
 export const inside = (path, root) => !!path && (path === root || path.startsWith(`${root}/`));
 const secs = (ms) => Math.floor(ms / 1000);
 
-/** A folder's ticket now: bound, else from its branches, else the last one. */
-const current = (state, key, repos) => state.bindings[key] ?? branchTicket(repos) ?? state.last[key] ?? null;
+/** A folder's ticket now: from its branches, else its claim, else the last one. */
+const current = (state, key, repos) => branchTicket(repos) ?? state.claims[key] ?? state.last[key] ?? null;
 
 /** The state with a fresh shared "machines.reports" merged in (a new object; `state` is left as it is). */
 export function merge(state, reports) {
   const s = { ...EMPTY, ...JSON.parse(JSON.stringify(state || {})) };
+  if (s.bindings) { // before claims, Start work's links
+    s.claims = { ...s.bindings, ...s.claims };
+    delete s.bindings;
+  }
   const known = new Set(s.journal.map((e) => `${e.host}|${e.t}|${e.kind}`));
   for (const [host, entry] of Object.entries(reports || {})) {
     // An error entry carries the last good report, merged when it came in.
@@ -55,10 +68,15 @@ export function merge(state, reports) {
     }
     for (const e of entry.report.journal || []) {
       const k = `${host}|${e.t}|${e.kind}`;
-      if (known.has(k)) continue;
+      if (known.has(k)) {
+        // A session's file shows up with its first message (probe.py "saved"); `s` is a copy.
+        const old = e.kind === "session" && s.journal.find((x) => `${x.host}|${x.t}|${x.kind}` === k);
+        if (old) old.saved = e.saved;
+        continue;
+      }
       known.add(k);
       const fkey = keyOf(host, e.root);
-      const ticket = s.bindings[fkey] ?? ticketOf(e.rom_branch) ?? ticketOf(e.branch) ?? s.last[fkey] ?? null;
+      const ticket = ticketOf(e.rom_branch) ?? ticketOf(e.branch) ?? s.claims[fkey] ?? s.last[fkey] ?? null;
       if (ticket) s.journal.push({ ...e, host, ticket });
     }
   }
@@ -66,22 +84,22 @@ export function merge(state, reports) {
 }
 
 /**
- * Per ticket id: { id, folders, sessions, runs }, each newest first.
- * folders: { host, root, branches, first, last, live, report (the folder as last probed, when live) };
+ * Per ticket id: { id, folders, sessions, runs, settled (time or null) }, each newest first.
+ * folders: { host, root, branches, first, last, live (never once settled), report (the folder as last probed, when live) };
  * runs: journal runs (kind "run"), runs of mine going on in a live folder ("running") and each live
  * folder's latest sanity run since it is on the ticket ("sanity").
  */
 export function model(state, reports) {
   const s = { ...EMPTY, ...(state || {}) };
   const out = {};
-  const of = (id) => (out[id] ||= { id, folders: [], sessions: [], runs: [] });
+  const of = (id) => (out[id] ||= { id, folders: [], sessions: [], runs: [], settled: s.settled[id] ?? null });
   const probed = new Map(); // folder key -> { a, at }: the folders the reports have now
   for (const [host, entry] of Object.entries(reports || {})) {
     for (const a of entry?.report?.andromeda || []) probed.set(keyOf(host, a.path), { a, at: secs(entry.at) });
   }
   for (const [id, folders] of Object.entries(s.seen)) {
     for (const [key, f] of Object.entries(folders)) {
-      const now = probed.get(key), live = !!now && current(s, key, now.a.repos) === id;
+      const now = probed.get(key), live = !!now && current(s, key, now.a.repos) === id && !s.settled[id];
       of(id).folders.push({ ...f, live, ...(live && { report: now.a }) });
       if (!live) continue;
       const sanity = now.a.sanity;
@@ -92,7 +110,10 @@ export function model(state, reports) {
       if (sanity && sanity.at >= f.first) of(id).runs.push({ ...sanity, kind: "sanity", host: f.host, root: f.root, t: sanity.at });
     }
   }
-  for (const e of s.journal) (e.kind === "session" ? of(e.ticket).sessions : of(e.ticket).runs).push(e);
+  for (const e of s.journal) {
+    if (e.kind === "session" && e.saved === false) continue; // never used: nothing to reopen
+    (e.kind === "session" ? of(e.ticket).sessions : of(e.ticket).runs).push(e);
+  }
   for (const w of Object.values(out)) {
     w.folders.sort((x, y) => y.last - x.last);
     w.sessions.sort((x, y) => y.t - x.t);
@@ -101,22 +122,38 @@ export function model(state, reports) {
   return out;
 }
 
-/** The andromeda folders the reports know: [{ key, host, root, name }]. */
-export function known(reports) {
-  return Object.entries(reports || {}).flatMap(([host, e]) =>
-    (e?.report?.andromeda || []).map((a) => ({ key: keyOf(host, a.path), host, root: a.path, name: a.name })));
-}
-
-/** The state with folder `key` bound to ticket `id` by hand, or unbound (`id` null): the folder then goes
- *  back to its branches (its last ticket is forgotten when it came from this binding). Merge to see it. */
-export function bind(state, key, id) {
-  const s = { ...EMPTY, ...state, bindings: { ...state?.bindings }, last: { ...state?.last } };
-  if (id) s.bindings[key] = id;
-  else {
-    if (s.last[key] === s.bindings[key]) delete s.last[key];
-    delete s.bindings[key];
+/** The state once the Redmine list (providers' tickets) is in: claims of tickets Resolved or closed there end. The
+ *  first time with reports (the migration to claims), clones whose branches name a ticket In Progress there (and not
+ *  settled) are claimed. */
+export function listed(state, list, reports) {
+  const s = merge(state, {}), byId = new Map((list || []).map((x) => [String(x.ref), x]));
+  for (const [key, id] of Object.entries(s.claims)) {
+    const x = byId.get(id);
+    if (x && (x.closed || x.status === "Resolved")) delete s.claims[key];
+  }
+  if (s.migrated || !Object.keys(reports || {}).length) return s;
+  s.migrated = true;
+  for (const [host, entry] of Object.entries(reports)) {
+    for (const a of entry?.report?.andromeda || []) {
+      const id = branchTicket(a.repos), x = byId.get(id);
+      if (x?.status === "In Progress" && !x.closed && !s.settled[id]) s.claims[keyOf(host, a.path)] ??= id;
+    }
   }
   return s;
+}
+
+/** The laptop: Herdr's WSL machine among `hc machine ls --json`'s machines (as the Machines mod finds it), as a
+ *  "machines.hosts" entry { host, name, nick, gen, laptop: true }; null when there is none. */
+export function laptopOf(machines) {
+  const m = (machines || []).find((m) => !m.temporary && m.host && /^wsl(\.exe)?\b/i.test(m.target || ""));
+  return m ? { host: m.host.toLowerCase(), name: m.name, nick: null, gen: null, laptop: true } : null;
+}
+
+/** Machine `host` for people (`hosts`: by host): "laptop", else "nick · uboard301"; then the clone at `root` when the
+ *  machine has more than one (as last probed): "uboard301 · andromeda-2". */
+export function where(hosts, reports, host, root) {
+  const h = hosts.get(host), label = h?.laptop ? "laptop" : [h?.nick, host.replace(/^ch03wx/, "")].filter(Boolean).join(" · ");
+  return root && reports?.[host]?.report?.andromeda?.length > 1 ? `${label} · ${root.split("/").pop()}` : label;
 }
 
 // shortcut: Gitea name = `andromeda/<checkout name>` (gitea.py skips one Gitea doesn't have); map the ones that
@@ -148,7 +185,7 @@ const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 /** A session entry's reopening: in its cwd when that is in its folder, else `<root>/rom`. */
 export function resume(e) {
   const dir = inside(e.cwd, e.root) ? e.cwd : `${e.root}/rom`;
-  return { dir, script: `cd ${quote(dir)} && source ${quote(`${e.root}/sourceme`)} && pi --session ${quote(e.session)}` };
+  return { dir, script: `cd ${quote(dir)} && source ${quote(`${e.root}/sourceme`)} && pi --session ${quote(e.file || e.session)}` };
 }
 
 // Start work ---------------------------------------------------------------
@@ -172,21 +209,130 @@ export function refusal(a) {
   return changes ? `Commit or stash first: ${changes}` : (a.runs || []).some((r) => r.mine) ? "A test of yours is running" : "";
 }
 
-/** The folder Start work suggests on `hosts` (in order) for model()'s entry `w`: the ticket's live folder,
- *  else a free one it was worked on, else any free one, else the first; { host, root } or null. */
-export function suggest(w, reports, hosts) {
-  const all = hosts.flatMap((host) => (reports?.[host]?.report?.andromeda || []).map((a) => ({ host, a })));
-  const worked = (f) => (w?.folders || []).find((x) => x.host === f.host && x.root === f.a.path);
-  const best = all.find((f) => worked(f)?.live) || all.find((f) => worked(f) && !refusal(f.a))
-    || all.find((f) => !refusal(f.a)) || all[0];
-  return best ? { host: best.host, root: best.a.path } : null;
+/** Why an unclaimed clone `a` is refused, short ("cf6: 1 uncommitted", "sanity running"), or "". */
+const reason = (a) => {
+  const run = (a.runs || []).find((r) => r.mine);
+  return run ? `${run.tool} running` : (a.repos || []).filter((r) => r.changed).map((r) => `${r.name}: ${r.changed} uncommitted`).join(", ");
+};
+
+/**
+ * Start work for ticket `id` (model()'s entry `w`; `claims`: the state's) on machine `host`: the clone it uses and the
+ * machine's state. The ticket's clone (claimed by it, else unclaimed with rom still on its branch; even refused: the
+ * form says why), else an unclaimed safe one (it was worked on first): { root, mine, state: "on this ticket" | "free",
+ * a colleague's run added }. None: a new clone, `~/andromeda` else the lowest free `~/andromeda-<n>`: { root: null,
+ * clone, path, state: "on #id" (claimed) or "free · <why refused>" per clone }. Not probed or not answering: { root:
+ * null, state }.
+ */
+// shortcut: a new clone shows once cloned and probed; a second one asked for before that gets the same name (its
+// git clone then fails). Count clones being made if that bites.
+export function pick(id, w, reports, host, claims = {}) {
+  const e = reports?.[host];
+  if (!e?.report || e.error) return { root: null, state: e ? "not answering" : "not probed yet" };
+  const clones = e.report.andromeda || [], owner = (a) => claims[keyOf(host, a.path)];
+  const worked = (a) => (w?.folders || []).some((f) => f.host === host && f.root === a.path);
+  const free = (a) => !owner(a) && !reason(a);
+  const mine = clones.find((a) => owner(a) === String(id)) || clones.find((a) => !owner(a) && onTicket(a, id));
+  const best = mine || clones.find((a) => worked(a) && free(a)) || clones.find(free);
+  if (best) {
+    const other = (best.runs || []).find((r) => !r.mine); // information only
+    return { root: best.path, mine: !!mine, state: `${mine ? "on this ticket" : "free"}${other ? ` · ${other.user}'s ${other.tool} running` : ""}` };
+  }
+  const names = new Set(clones.map((a) => a.path.split("/").pop()));
+  let n = 1;
+  while (names.has(n > 1 ? `andromeda-${n}` : "andromeda")) n++;
+  const clone = n > 1 ? `andromeda-${n}` : "andromeda";
+  const why = clones.map((a) => (owner(a) ? `on #${owner(a)}` : `free · ${reason(a)}`));
+  return { root: null, clone, path: `${e.report.home}/${clone}`, state: [...new Set(why)].join(", ") || "no clone" };
 }
 
-/** Start work's bash script in folder `a`: when rom is already on the ticket's branch only Pi opens there;
- *  else pull, extract `env` (--force), check out `branch` (created unless it exists), then Pi. */
-export function startScript(a, { id, subject, env, branch }) {
-  const [cd, pi, b] = [`cd ${quote(a.path)} && source sourceme`, `pi --name ${quote(`#${id} ${subject}`)}`, quote(branch)];
-  if (onTicket(a, id)) return `${cd} && cd rom && ${pi}`;
-  return `${cd} && git pull && python3 swcmp.py extract ${quote(env)} --force && cd rom && `
-    + `if git show-ref --verify --quiet refs/heads/${b}; then git checkout ${b}; else git checkout -b ${b}; fi && ${pi}`;
+/** The machine Start work suggests among `hosts` (in order; the laptop first): the ticket's clone, else a free one
+ *  it was worked on, else any free one, else a new clone on the first answering, else the first; { host, ...pick() }
+ *  or null. */
+export function suggest(id, w, reports, hosts, claims = {}) {
+  const picks = hosts.map((host) => ({ host, ...pick(id, w, reports, host, claims) }));
+  const worked = (p) => p.root && (w?.folders || []).some((f) => f.host === p.host && f.root === p.root);
+  return picks.find((p) => p.mine) || picks.find(worked) || picks.find((p) => p.root) || picks.find((p) => p.clone) || picks[0] || null;
+}
+
+/**
+ * Start/Resume work's case in folder `a` (## Lifecycle), from model()'s entry `w` and the ticket's PRs (gitea.py):
+ * 1: rom still on the ticket's branch, only Pi opens there; 2: the folder moved on, the ticket's last rom branch is
+ * checked out again; 3: every PR merged, a new `<id>-dmtx-<slug>-N` (next free N from 2); 0: no branch yet, a new one.
+ * { case, branch }.
+ */
+export function plan(id, subject, w, prs, a) {
+  const base = branchName(id, subject);
+  if (prs?.length && prs.every((p) => p.state === "merged")) {
+    const taken = new Set([...(w?.folders || []).flatMap((f) => Object.values(f.branches || {})), ...prs.map((p) => p.head)]);
+    let n = 2;
+    while (taken.has(`${base}-${n}`)) n++;
+    return { case: 3, branch: `${base}-${n}` };
+  }
+  if (onTicket(a, id)) return { case: 1, branch: a.repos.find((r) => r.name === "rom").branch };
+  const last = (w?.folders || []).map((f) => f.branches?.rom).find(Boolean) || prs?.find((p) => p.repo === "andromeda/rom")?.head;
+  return last ? { case: 2, branch: last } : { case: 0, branch: base };
+}
+
+/** How Pi may start in folder `root` of `host` with the ticket's last session entry `e`, the default first: "resume" it
+ *  (case 1, same folder), "fork" it (same machine: the default otherwise), or "fresh" (always; the only one when
+ *  the session is on another machine or there is none). */
+export function piModes(c, e, host, root) {
+  const modes = [...(e?.host === host ? [...(e.root === root ? ["resume"] : []), "fork"] : []), "fresh"];
+  return c === 1 ? modes : [...modes.filter((m) => m !== "resume"), ...modes.filter((m) => m === "resume")];
+}
+
+/** Pi's start, from the folder: resume session entry `e` in its cwd, fork it into rom (its file, else its id),
+ *  or a fresh session named "#id subject". */
+export function piStart(mode, e, id, subject) {
+  if (mode === "resume") return `cd ${quote(resume(e).dir)} && pi --session ${quote(e.session)}`;
+  return `cd rom && pi ${mode === "fork" ? `--fork ${quote(e.file || e.session)} ` : ""}--name ${quote(`#${id} ${subject}`)}`;
+}
+
+// shortcut: the work andromeda remote, as dotfiles-fleet's; pass it in if another one appears.
+const ANDROMEDA = "git@ch03git.phonak.com:andromeda/top.git";
+
+/** Start/Resume work's bash script in folder `a` for plan()'s case `c`: in case 1 only Pi; else pull, extract `env`
+ *  (--force), check out `branch` in rom (case 2: the local one, else origin's; else created unless it exists),
+ *  then Pi (piStart(), `pi` mode with session entry `session`). `clone`: a new clone at `a.path`, cloned and logged
+ *  in first (dotfiles-fleet's recipe; its extract is the usual one). */
+export function startScript(a, { id, subject, env, branch, case: c, pi = "fresh", session = null, clone = false }) {
+  const [b, rom] = [quote(branch), "git -C rom"];
+  const checkout = `if ${rom} show-ref --verify --quiet refs/heads/${b}; then ${rom} checkout ${b}; `
+    + (c === 2 ? `else ${rom} fetch -q origin ${b} && ${rom} checkout ${b}; fi` : `else ${rom} checkout -b ${b}; fi`);
+  const setup = c === 1 ? "" : `git pull && python3 swcmp.py extract ${quote(env)} --force && ${checkout} && `;
+  const [get, login] = clone ? [`git clone ${ANDROMEDA} ${quote(a.path)} && `, "python3 swcmp.py login && "] : ["", ""];
+  return `${get}cd ${quote(a.path)} && source sourceme && ${login}${setup}${piStart(pi, session, id, subject)}`;
+}
+
+// Settle -------------------------------------------------------------------
+
+/** Why Settle should wait for ticket `id` (model()'s entry `w`): uncommitted or unpushed commits in a checkout on an
+ *  `<id>-` branch of one of its folders, or a run of mine in its live one, as last probed (`reports`), each folder
+ *  named by `place(host, root)` (where()); "" when none. */
+export function unsaved(w, reports, id, place = (_host, root) => root.split("/").pop()) {
+  return (w?.folders || []).flatMap((f) => {
+    const a = reports?.[f.host]?.report?.andromeda?.find((x) => x.path === f.root);
+    const work = (a?.repos || []).filter((r) => ticketOf(r.branch) === String(id)).flatMap((r) => {
+      const what = [r.changed && `${r.changed} uncommitted`, r.ahead && `${r.ahead} unpushed`, !r.upstream && "never pushed"].filter(Boolean);
+      return what.length ? [`${r.name} (${what.join(", ")})`] : [];
+    });
+    // Closing the space ends its terminals, and a sanity run in one with them.
+    const runs = f.live ? (a?.runs || []).filter((r) => r.mine).map((r) => `${r.tool}.py running`) : [];
+    return work.length || runs.length ? [`${place(f.host, f.root)}: ${[...work, ...runs].join(", ")}`] : [];
+  }).join("; ");
+}
+
+/** Ticket `id`'s spaces: named "#id" or "#id subject" (Start work names them, cards.js renames the one in its folder). */
+export const ticketSpaces = (spaces, id) => (spaces || []).filter((s) => s.name === `#${id}` || s.name.startsWith(`#${id} `));
+
+/** The state with ticket `id` settled at `at` (epoch s): its claims ended, its folders no longer live;
+ *  `at` null: worked on again (Start/Resume work). */
+export function settle(state, id, at) {
+  const s = merge(state, {});
+  if (at == null) delete s.settled[id];
+  else {
+    for (const [key, t] of Object.entries(s.claims)) if (t === String(id)) delete s.claims[key];
+    s.settled[id] = at;
+  }
+  return s;
 }

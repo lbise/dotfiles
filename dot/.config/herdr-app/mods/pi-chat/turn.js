@@ -194,6 +194,16 @@ function workLine(ui, turn, open) {
     .when(turn.steps.length || turn.narration.length, (el) => el.cursor_pointer().on_click((_event, cx) => chat.toggleTurn(turn.key, cx)));
   const activity = ui.look.activity === "cells" && turn.steps.length ? [cells(ui, turn)] : [];
   const figure = (text) => div().flex_none().font_family(mono()).text_size(12).child(text);
+  // Pi idles but subagents it started still run: the turn waits on them, its clock still going.
+  if (waitsOn(ui, turn)) {
+    const count = ui.waiting.count;
+    return line
+      .child(icon("spinner", 13).text_color(t.foreground).spin(900))
+      .child(div().flex_none().text_color(t.foreground).child(`Waiting for ${count === 1 ? "a subagent" : `${count} subagents`}`))
+      .children(activity)
+      .child(div().flex_1())
+      .when(ui.now !== null && turn.startedAt !== null, (el) => el.child(figure(formatDuration(Math.max(1000, ui.now - turn.startedAt)))));
+  }
   // What it does right now is the tail's to say (liveTail, under this line).
   if (turn.live) {
     return line
@@ -292,6 +302,11 @@ const stamp = (ms, now = new Date()) => {
   return d.toDateString() === now.toDateString() ? time : `${MONTHS[d.getMonth()]} ${d.getDate()} ${time}`;
 };
 
+/** True when `turn` is the last one and subagents it started still run while Pi idles. */
+function waitsOn(ui, turn) {
+  return !turn.live && !!ui.waiting && ui.waiting.count > 0 && ui.waiting.key === turn.key;
+}
+
 // Under a finished answer: copy, fork from it, and when, by which model, at what cost.
 function answerFooter(ui, id, turn) {
   const { t, chat } = ui;
@@ -332,8 +347,8 @@ const NOTES = { compaction: "Context compacted.", branch: "Came back from anothe
 /**
  * Draws one row of rows.js.
  * @param {object} item
- * @param {{ t: Record<string, string>, look: object, width: number, elapsed: number, asking: boolean, chat: object }} ui
- *   `chat` is the view: what is open and hovered, and the handlers.
+ * @param {{ t: Record<string, string>, look: object, width: number, elapsed: number, asking: boolean, waiting: { count: number, key: string|null }|null, chat: object }} ui
+ *   `chat` is the view: what is open and hovered, and the handlers; `waiting` the subagents the last turn still runs.
  */
 export function drawRow(item, ui) {
   const { t } = ui;
@@ -349,7 +364,7 @@ export function drawRow(item, ui) {
       .w_full()
       .pt(gap)
       .child(markdown(t, id, item.turn.answer, pointer, ui.chat.code, ui.width))
-      .when(!item.turn.live, (el) => el.child(answerFooter(ui, id, item.turn)));
+      .when(!item.turn.live && !waitsOn(ui, item.turn), (el) => el.child(answerFooter(ui, id, item.turn)));
   }
   if (item.kind === "files") return files(t, item.turn, ui.chat, item.key);
   if (item.kind === "end") {

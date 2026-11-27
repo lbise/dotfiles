@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { call, session, text } from "./fixture.js";
-import { isLive, mergeLive } from "./live.js";
+import { isLive, mergeLive, pendingSubagents } from "./live.js";
 import { appendLines, createTranscript } from "./transcript.js";
 
 const T0 = Date.parse("2026-01-01T10:00:00.000Z");
@@ -167,4 +167,12 @@ test("odd live steps are tolerated", () => {
     ["c1", "look", "web_fetch", 200],
     ["c2", "other", "", 0],
   ]);
+});
+
+test("subagents still running hold the last turn once Pi idles; none while Pi works or from an older extension", () => {
+  const task = (id) => ({ id, title: "t", agent: "explore", status: "running" });
+  assert.equal(pendingSubagents({ ...working(), status: "idle", tasks: [task("a"), task("b"), null] }), 2);
+  assert.equal(pendingSubagents(working({ tasks: [task("a")] })), 0);
+  assert.equal(pendingSubagents({ ...working(), status: "idle" }), 0);
+  assert.equal(pendingSubagents(null), 0);
 });

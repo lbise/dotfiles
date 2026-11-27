@@ -206,6 +206,9 @@ def journal():
         except ValueError:
             continue
         if isinstance(entry, dict):
+            # Pi writes a session's file only once it has a message: an unused one can't be reopened.
+            if entry.get("kind") == "session" and entry.get("file"):
+                entry["saved"] = os.path.exists(entry["file"])
             out.append(entry)
     return out
 

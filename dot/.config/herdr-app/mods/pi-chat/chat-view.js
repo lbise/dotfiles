@@ -9,6 +9,7 @@ import { chatSettings } from "./model/settings.js";
 import { childTask, sentTurn } from "./model/chat.js";
 import { promptWith } from "./model/attach.js";
 import { isChildSession } from "./model/protocol.js";
+import { pendingSubagents } from "./model/live.js";
 import { AskCard } from "./ask.js";
 import { CodeViews } from "./code.js";
 import { DiffViews } from "./diff/view.js";
@@ -545,7 +546,10 @@ export class ChatView {
     if (!items.length) return child ? div().flex_1() : emptyChat(t);
     const now = agentNow(feed);
     const width = this.width ? Math.min(look.width, this.width - 48) : look.width; // the rows' padding
-    const ui = { t, look, readOnly: child, width, elapsed: this.elapsed(feed), now, asking: !child && feed.chat.state.status === "asking", chat: this };
+    // Subagents Pi's last turn started and still runs: that turn is not over yet.
+    const turns = feed.chat.turns;
+    const waiting = child ? null : { count: pendingSubagents(feed.chat.state), key: turns.length ? turns[turns.length - 1].key : null };
+    const ui = { t, look, readOnly: child, width, elapsed: this.elapsed(feed), now, asking: !child && feed.chat.state.status === "asking", waiting, chat: this };
     const list = this.timeline.render({
       items,
       row: (item) => drawRow(item, ui),
