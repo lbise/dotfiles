@@ -1216,14 +1216,16 @@ export default class Tickets extends View {
         : card().id("list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.listScroll)
           .children(tickets.map(row))
           .when(!tickets.length, (el) => el.child(empty))))
-      .when(!narrow && view === "list", (el) => el.child(h_flex().flex_1().min_h(0).gap(14)
+      // items_stretch: a row centres its children at their content's height; a ticket taller than the panel then
+      // spilled over the toolbar. Stretched, the list and the ticket take the row's height and scroll inside it.
+      .when(!narrow && view === "list", (el) => el.child(h_flex().flex_1().min_h(0).gap(14).items_stretch()
         .child(card().id("list").w(480).flex_none().overflow_y_scrollbar().track_scroll(this.listScroll)
           .children(tickets.map(row))
           .when(!tickets.length, (el) => el.child(empty)))
         .child(card().id("detail").flex_1().min_w(0).overflow_hidden()
           .child(detail || note("Pick a ticket")))))
       .when(!narrow && view === "board", (el) => el
-        .child(h_flex().flex_1().min_h(0).gap(14)
+        .child(h_flex().flex_1().min_h(0).gap(14).items_stretch()
           .child(tickets.length ? this.board(t, tickets) : card().flex_1().child(empty))
           .when(!!detail, (el) => el.child(card().id("detail").w(560).flex_none().overflow_hidden().child(detail)))));
   }
