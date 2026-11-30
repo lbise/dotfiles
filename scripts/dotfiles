@@ -62,8 +62,25 @@ apply_current_commit() {
     mv "$tmp_file" "$APPLIED_HEAD_FILE"
 }
 
+# Pi rewrites its settings (~/.pi/agent/settings.json links to dot/.pi/agent/settings.<role>.json) on its own.
+# When those are the only local changes, keep a copy of each in the state directory and reset it.
+reset_pi_settings() {
+    local changes path backup
+    changes=$(git -C "$DOTFILES_DIR" status --porcelain)
+    [[ -n "$changes" ]] || return 0
+    grep -qv '^ M dot/\.pi/agent/settings\.[^/]*\.json$' <<< "$changes" && return 0
+    mkdir -p "$STATE_DIR"
+    while read -r _ path; do
+        backup="$STATE_DIR/$(basename "$path").$(date +%Y%m%d-%H%M%S)"
+        cp "$DOTFILES_DIR/$path" "$backup"
+        git -C "$DOTFILES_DIR" checkout -- "$path"
+        echo "Pi changed $path: kept in $backup, reset"
+    done <<< "$changes"
+}
+
 sync_dotfiles() {
     require_repo
+    reset_pi_settings
     if [[ -n "$(git -C "$DOTFILES_DIR" status --porcelain)" ]]; then
         error "working tree has local changes; commit, stash, or remove them before syncing"
     fi

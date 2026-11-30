@@ -71,6 +71,41 @@ test_sync_pulls_and_applies_once() {
     [[ $(wc -l < "$home/applied-heads") == 1 ]] || fail "sync reapplied an already applied commit"
 }
 
+# Pi's own rewrite of its settings is kept aside and reset; any other change still blocks the sync.
+test_sync_resets_pi_settings_only() {
+    local seed="$TMP_DIR/pi-seed" remote="$TMP_DIR/pi-remote.git" checkout="$TMP_DIR/pi-checkout" home="$TMP_DIR/pi-home"
+    local settings="dot/.pi/agent/settings.remote.json"
+    git init -q --bare "$remote"
+    git init -q "$seed"
+    git -C "$seed" config user.email test@example.com
+    git -C "$seed" config user.name Test
+    mkdir -p "$seed/dot/.pi/agent" "$home"
+    printf '{}\n' > "$seed/$settings"
+    printf 'a\n' > "$seed/other"
+    git -C "$seed" add .
+    git -C "$seed" commit -qm initial
+    git -C "$seed" branch -M main
+    git -C "$seed" remote add origin "$remote"
+    git -C "$seed" push -q -u origin main
+    git --git-dir="$remote" symbolic-ref HEAD refs/heads/main
+    git clone -q "$remote" "$checkout"
+    printf 'b\n' > "$seed/change"
+    git -C "$seed" add change
+    git -C "$seed" commit -qm change
+    git -C "$seed" push -q
+
+    printf '{"lastChangelogVersion": "1.6.0"}\n' > "$checkout/$settings"
+    printf 'b\n' > "$checkout/other"
+    ! HOME="$home" DOTFILES_DIR="$checkout" "$DOTFILES_BIN" sync >/dev/null 2>&1 || fail "sync went on with another local change"
+    assert_file_contains "$checkout/$settings" '{"lastChangelogVersion": "1.6.0"}'
+
+    git -C "$checkout" checkout -q -- other
+    HOME="$home" DOTFILES_DIR="$checkout" "$DOTFILES_BIN" sync >/dev/null
+    [[ -f "$checkout/change" ]] || fail "sync did not pull once only Pi's settings changed"
+    assert_file_contains "$checkout/$settings" '{}'
+    assert_file_contains "$(ls "$home"/.local/state/dotfiles/settings.remote.json.*)" '{"lastChangelogVersion": "1.6.0"}'
+}
+
 # The default app update runs version-aware tools and skips interactive installers.
 test_apps_default_skips_maintenance() {
     local repo="$TMP_DIR/apps-repo"
@@ -362,6 +397,7 @@ SCRIPT
 }
 
 test_sync_pulls_and_applies_once
+test_sync_resets_pi_settings_only
 test_apps_default_skips_maintenance
 test_update_syncs_before_apps
 test_system_updates_ubuntu_packages

@@ -34,7 +34,10 @@ dotfiles bootstrap
 ```
 
 `dotfiles sync` refuses to pull when the repository has local changes. Commit,
-stash, or remove those changes first. It also uses `git pull --ff-only`, so it
+stash, or remove those changes first. The one exception is Pi's settings
+(`dot/.pi/agent/settings.<role>.json`, which `~/.pi/agent/settings.json` links
+to): Pi rewrites them on its own, so when they are the only changes, sync keeps
+a copy in `~/.local/state/dotfiles/` and resets them. It also uses `git pull --ff-only`, so it
 will not create an unexpected merge commit.
 
 The default `apps` set is delta, eza, fd, fzf, herdr, Neovim, ripgrep, tmux,
