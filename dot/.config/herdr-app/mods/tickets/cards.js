@@ -6,14 +6,15 @@
 // Machines mod does (probe.py from mods/machines; the ticket machines, main.js hosts(): the laptop, which only this
 // block probes, and shared "machines.hosts"), merges the reports
 // into shared "tickets.work", and names the space in a clone a ticket claims "#id subject" (space.rename; no other),
-// which the Work list reads.
+// which the Work list reads. The ticket's own space on that machine (Start work's) wins: another space is renamed
+// only when there is none, else both would carry the name.
 // shortcut: Machines and this block can probe the same stale host at once (each knows only its own
 // probes); share a "probing since" mark if the double probes matter.
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, exec, panes, readTextFile, run, setShared, settings, shared, spaces, theme } from "herdr";
-import { merge } from "./work.js";
+import { merge, ticketSpaces } from "./work.js";
 
 export const OPEN = "tickets.open"; // { key, at }: the ticket a card asked the side panel to show
 const SETTLE_MS = 80; // as leo-tabs: a mod shown by a layout change hears commands once drawn
@@ -112,7 +113,8 @@ export class CardsView {
     for (const [key, id] of Object.entries(/** @type {any} */ (shared(WORK))?.claims || {})) {
       const at = key.indexOf(":"), folder = { host: key.slice(0, at), root: key.slice(at + 1) }, machine = hosts.get(folder.host);
       if (!machine) continue; // released machines keep their claims: only listed ones count
-      const space = machine.name ? all.find((s) => s.machine === machine.name && isIn(s, folder.root)) : null;
+      const on = machine.name ? all.filter((s) => s.machine === machine.name) : [];
+      const space = ticketSpaces(on, id)[0] || on.find((s) => isIn(s, folder.root)) || null;
       out.push({ id, ticket: byId.get(id), folder, machine, space });
     }
     for (const x of list) {

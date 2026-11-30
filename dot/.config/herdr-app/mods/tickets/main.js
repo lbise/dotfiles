@@ -15,7 +15,8 @@
 // (work.js pick(): the clone is chosen for you, a new `~/andromeda-<n>` when none is unclaimed and safe), env, branch and how Pi
 // starts (resume, fork or a fresh session), then makes the ticket's own space "#id subject" there running pull,
 // `c e <env> --force`, the checkout and Pi (only Pi when rom is still on the ticket's branch; a new clone is cloned
-// and logged in first); it claims the clone (spec's ## Claims: busy until the ticket is Resolved, closed or settled; the
+// and logged in first), after the Machines panel's update script (shared "machines.update"; "Update first", on except on
+// the laptop); it claims the clone (spec's ## Claims: busy until the ticket is Resolved, closed or settled; the
 // Redmine list ends claims and, once, claims the In Progress tickets' clones), unsettles the ticket and sets it In Progress. Settle (Work section; offered by a toast when the panel sets a ticket Resolved) closes the
 // ticket's "#id" spaces and ends its claims, unless work there is not committed and pushed ("Settle anyway"). The tickets show as a list or as a board with a
 // column per status they are in ("tickets.view"); dragging a card to another column
@@ -55,6 +56,7 @@ const [RESOLVED, CLOSED] = ["Resolved", "Closed"]; // Redmine's statuses Close r
 const IN_PROGRESS = "In Progress"; // the status Start work sets
 const DOWNLOADS = "~/Downloads"; // where Save puts an attachment, on the source's machine
 const [WORK, REPORTS, HOSTS] = ["tickets.work", "machines.reports", "machines.hosts"]; // as cards.js
+const updateScript = () => String(/** @type {any} */ (shared("machines.update"))?.machines || "").trim(); // Machines' settings
 const LATEST = 5; // a Work list shows this many until "Show all"
 // Trackers keep a single line break; markdown would join the lines. Two spaces keep it.
 const SOFT_BREAK = /([^\n])\n(?=[^\n])/g;
@@ -496,7 +498,8 @@ export default class Tickets extends View {
    *  gen), the plan's branch and Pi's default start. */
   startAt(p, cx) {
     const first = /** @type {any} */ (shared(REPORTS))?.[p.host]?.report?.andromeda?.[0];
-    this.start = { ...p, env: (p.root ? this.startFolder(p)?.env : first?.env || this.hosts().get(p.host)?.gen?.toLowerCase()) || "" };
+    this.start = { ...p, env: (p.root ? this.startFolder(p)?.env : first?.env || this.hosts().get(p.host)?.gen?.toLowerCase()) || "",
+      update: !!updateScript() && !this.hosts().get(p.host)?.laptop };
     const next = this.ticket() && this.startPlan(this.ticket());
     this.start.pi = next?.modes[0] || "fresh";
     if (next) this.branch.set_value(next.branch);
@@ -529,10 +532,10 @@ export default class Tickets extends View {
   // shortcut: the refusal reads the last probe (up to 3 min old), the confirmation says what --force resets;
   // have the script check `git status` itself if that ever bites.
   startWork(x, cx) {
-    const { host, env, pi, clone } = this.start, a = this.startFolder(), id = String(x.ref), machine = this.hosts().get(host)?.name;
+    const { host, env, pi, clone, update } = this.start, a = this.startFolder(), id = String(x.ref), machine = this.hosts().get(host)?.name;
     if (!a || !machine) return;
     const p = this.startPlan(x), branch = p.case === 1 ? p.branch : this.branch.value().trim();
-    const script = startScript(a, { id, subject: x.title, env, branch, case: p.case, pi, session: p.last, clone: !!clone });
+    const script = startScript(a, { id, subject: x.title, env, branch, case: p.case, pi, session: p.last, clone: !!clone, update: update ? updateScript() : "" });
     // A new clone does not exist yet: its terminal starts in the machine's home, the script clones it there.
     const dir = clone ? a.path.replace(/\/[^/]+$/, "") : a.path;
     // The ticket's space if it is still open there (a second Resume), else its own new one.
@@ -568,9 +571,10 @@ export default class Tickets extends View {
     const pi = { resume: "resumes the last session", fork: "forks the last session", fresh: "starts a new session" }[s.pi];
     const elsewhere = p.last && p.last.host !== s.host ? ` (the last session is on ${this.where(p.last.host)}, it can't move)` : "";
     const steps = p.case === 3 ? "every PR is merged: checks out a new branch in rom" : p.case === 2 ? "checks the ticket's branch out again in rom" : "checks out the branch in rom";
-    const note = why || (piOnly ? `rom is on ${p.branch}: Pi ${pi} there${elsewhere}, nothing else`
-      : s.clone ? `${asking ? "Sure? " : ""}No free clone on ${this.where(s.host)} (${s.state}): clones andromeda into ~/${s.clone} (about 6 GB), extracts ${s.env}, ${steps}; Pi ${pi}${elsewhere}`
-      : `${asking ? "Sure? " : ""}Pulls, then c e ${s.env} --force resets every tracked change in ${this.where(s.host, s.root)}, ${steps}; Pi ${pi}${elsewhere}`);
+    const sure = `${asking ? "Sure? " : ""}${s.update ? "Updates the machine. " : ""}`;
+    const note = why || (piOnly ? `${sure}rom is on ${p.branch}: Pi ${pi} there${elsewhere}${s.update ? "" : ", nothing else"}`
+      : s.clone ? `${sure}No free clone on ${this.where(s.host)} (${s.state}): clones andromeda into ~/${s.clone} (about 6 GB), extracts ${s.env}, ${steps}; Pi ${pi}${elsewhere}`
+      : `${sure}Pulls, then c e ${s.env} --force resets every tracked change in ${this.where(s.host, s.root)}, ${steps}; Pi ${pi}${elsewhere}`);
     const go = (cx) => (piOnly ? this.startWork(x, cx) : this.confirmed("start", cx, () => this.startWork(x, cx)));
     const pick = (attr, w) => div().w(w).flex_none().child(this.dropdown(t, this.entry(attr), true));
     const label = asking ? "Confirm" : piOnly ? "Open Pi" : s.clone ? "New clone" : p.history ? "Resume work" : "Start work";
@@ -579,7 +583,10 @@ export default class Tickets extends View {
         .child(pick("start_machine", 240)).when(!piOnly, (el) => el.child(pick("start_env", 80))
           .child(div().flex_1().min_w(200).rounded(6).border(1).border_color(t.input).bg(t.surface).px(6)
             .child(Input.new(this.branch).w_full().text_size(12))))
-        .when(p.modes.length > 1, (el) => el.child(pick("start_pi", 170))))
+        .when(p.modes.length > 1, (el) => el.child(pick("start_pi", 170)))
+        // Not on the laptop: its dotfiles are the repo being edited.
+        .when(!!s.host && !this.hosts().get(s.host)?.laptop && !!updateScript(), (el) => el.child(
+          button(t, "start-update", s.update ? "✓ Update first" : "Update first", true, (cx) => { s.update = !s.update; cx.notify(); }))))
       .child(h_flex().gap(6).items_center()
         .child(div().flex_1().min_w(0).whitespace_normal().text_color(why || asking ? t.ansi1 : t.muted).child(note))
         .child(button(t, "start-cancel", "Cancel", true, (cx) => this.toggleStart(x, cx)))

@@ -147,6 +147,15 @@ running `dotfiles-fleet add` (or `setup` for a host Herdr already has). A listed
 machine lacking either gets a Set up button. Release removes the machine from
 Herdr and from the host list, leaving the machine untouched.
 
+The panel's Update button (and `D` for every machine) runs the "Machines"
+script from its Update scripts settings (sliders button in the header), by
+default `dotfiles update` then `pi_update.sh` (installs the newest offline Pi
+archive from the pool). The Tickets panel's Start work runs the same script
+first on any machine but the local one ("Update first" toggle). The "Local
+machine" script runs only from those settings ("Run locally"; in WSL when the
+app runs on Windows); by default it builds that archive:
+`pi update --all && pi_package.sh`.
+
 Other supported fleet commands are `sync`, `apps`, and `system`. The `system`
 command requests a TTY because sudo may prompt. Set `DOTFILES_HOSTS` to use a
 different host-list file.

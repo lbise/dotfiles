@@ -294,14 +294,18 @@ const ANDROMEDA = "git@ch03git.phonak.com:andromeda/top.git";
 /** Start/Resume work's bash script in folder `a` for plan()'s case `c`: in case 1 only Pi; else pull, extract `env`
  *  (--force), check out `branch` in rom (case 2: the local one, else origin's; else created unless it exists),
  *  then Pi (piStart(), `pi` mode with session entry `session`). `clone`: a new clone at `a.path`, cloned and logged
- *  in first (dotfiles-fleet's recipe; its extract is the usual one). */
-export function startScript(a, { id, subject, env, branch, case: c, pi = "fresh", session = null, clone = false }) {
+ *  in first (dotfiles-fleet's recipe; its extract is the usual one). `update`: the machine's update script (Machines'
+ *  shared "machines.update"), run first in its own bash -e (it stops at the first failing command); when it fails,
+ *  the terminal waits for Enter (Pi's full screen would hide the error), then work starts anyway. */
+export function startScript(a, { id, subject, env, branch, case: c, pi = "fresh", session = null, clone = false, update = "" }) {
   const [b, rom] = [quote(branch), "git -C rom"];
   const checkout = `if ${rom} show-ref --verify --quiet refs/heads/${b}; then ${rom} checkout ${b}; `
     + (c === 2 ? `else ${rom} fetch -q origin ${b} && ${rom} checkout ${b}; fi` : `else ${rom} checkout -b ${b}; fi`);
   const setup = c === 1 ? "" : `git pull && python3 swcmp.py extract ${quote(env)} --force && ${checkout} && `;
   const [get, login] = clone ? [`git clone ${ANDROMEDA} ${quote(a.path)} && `, "python3 swcmp.py login && "] : ["", ""];
-  return `${get}cd ${quote(a.path)} && source sourceme && ${login}${setup}${piStart(pi, session, id, subject)}`;
+  // Its own bash: -e is ignored in a subshell on the left of ||.
+  const pre = update.trim() ? `bash -ec ${quote(update.trim())} || read -rp 'Update failed. Enter: start work anyway ' _; ` : "";
+  return `${pre}${get}cd ${quote(a.path)} && source sourceme && ${login}${setup}${piStart(pi, session, id, subject)}`;
 }
 
 // Settle -------------------------------------------------------------------

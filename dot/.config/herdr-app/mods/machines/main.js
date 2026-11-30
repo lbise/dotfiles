@@ -16,15 +16,18 @@
 // --andromeda GEN). Set up does that later for a listed machine (dotfiles-fleet setup).
 // Release: Herdr forgets the machine (hc machine rm) and the fleet list drops it; nothing on the
 // machine changes. Actions open a terminal tab on the machine so their output and prompts show:
-// dotfiles update (or every machine's at once, from the header), andromeda update (pull, extract, update) and env switch (extract --force to the
+// update (or every machine's at once, from the header), andromeda update (pull, extract, update) and env switch (extract --force to the
 // chosen gen). The andromeda ones (and open) act on the chosen folder (details or f, when there are several).
 // They wipe _obj, so they ask twice, and they are refused while a checkout of that folder has tracked
 // changes (extract --force resets them) or a run of mine is going in it.
+// Update runs the "Machines" bash script of the Update scripts settings (header's sliders button), shared
+// "machines.update" { machines, local } so Tickets' Start work runs it too; the "Local machine" script runs from there
+// on the local machine (WSL on Windows), e.g. Pi's offline package that the machines' pi_update.sh installs.
 // A side panel (layouts/leo.json's `machines` block), opened from the Machines button in the tab bar
 // or leo-tabs.machines, maximized with leo-tabs.max (mods/leo-tabs). Keyboard: see HELP.
 
 import { View, div, svg } from "gpui-kit";
-import { Input, InputState, ScrollHandle, h_flex, v_flex } from "gpui-base";
+import { Input, InputState, ScrollHandle, Textarea, TextareaState, h_flex, v_flex } from "gpui-base";
 import { appHome, checking, exec, hc, home, layout, settings, nextCommand, readTextFile, run, setShared, shared, spaces, theme } from "herdr";
 import { GENS, bare, blockers, checkouts, groups, hardware, onlyHere, refusal, sanityLine, short, target, unpushed } from "./model.js";
 
@@ -37,10 +40,15 @@ const POLL_MS = 3 * 60 * 1000; // a report this old is probed again
 const CHECK_MS = 60 * 1000; // how often reports are checked for that
 const REPORTS = "machines.reports";
 const HOSTS = "machines.hosts";
+const UPDATE = "machines.update";
+const UPDATE_DEFAULT = {
+  machines: `"$HOME/.scripts/dotfiles" update\n"$HOME/.scripts/pi_update.sh"`,
+  local: `pi update --all && "$HOME/.scripts/pi_package.sh"`,
+};
 const ADD_POLL_MS = 5000;
 const ADD_WAIT_MS = 10 * 60 * 1000;
 const TIMEOUT_MS = 60000;
-const HELP = ["j/k move", "J/K reorder", "enter open", "i details", "d dotfiles", "D dotfiles everywhere", "f andromeda folder", "a andromeda", "s switch env", "t TO4/TO5",
+const HELP = ["j/k move", "J/K reorder", "enter open", "i details", "d update", "D update everywhere", "f andromeda folder", "a andromeda", "s switch env", "t TO4/TO5",
   "e nickname", "u set up", "n add", "w sanity report", "r refresh", "m maximize", "q close"];
 
 const quote = (s) => `'${s.replace(/'/g, "'\\''")}'`;
@@ -74,6 +82,13 @@ export default class Machines extends View {
     this.field.on("change", (_e, cx) => { this.formError = ""; cx.notify(); });
     this.field.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.field.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    this.scripting = false; // the Update scripts settings are open
+    this.scripts = { machines: TextareaState.new({ rows: 3 }), local: TextareaState.new({ rows: 2 }) };
+    for (const field of Object.values(this.scripts)) {
+      field.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+      field.on("change", (_e, cx) => cx.notify()); // "Run locally" follows what is typed
+      field.on("blur", (_e, cx) => { this.typing = false; this.saveScripts(); cx.notify(); });
+    }
     this.nameField = InputState.new({ placeholder: "Nickname; empty for none" });
     this.nameField.on("submit", (_e, cx) => { this.endRename(true); cx.notify(); });
     this.nameField.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
@@ -88,6 +103,7 @@ export default class Machines extends View {
     });
     try { this.list = JSON.parse(localStorage.getItem("machines") || "null"); } catch { this.list = null; }
     if (!WORK || checking()) return;
+    if (!shared(UPDATE)) setShared(UPDATE, UPDATE_DEFAULT);
     cx.spawn(async (cx) => {
       this.script = await readTextFile(`${appHome()}/mods/machines/probe.py`);
       this.refresh(cx);
@@ -217,6 +233,34 @@ export default class Machines extends View {
     this.confirm = key;
     cx.timer.after(4000, (cx) => { if (this.confirm === key) { this.confirm = ""; cx.notify(); } });
     cx.notify();
+  }
+
+  /** The update scripts (shared "machines.update"). */
+  updates() {
+    const u = /** @type {any} */ (shared(UPDATE));
+    // `laptop`: the local script's first name.
+    return u ? { machines: u.machines ?? "", local: u.local ?? u.laptop ?? "" } : UPDATE_DEFAULT;
+  }
+
+  openScripts() {
+    const u = this.updates();
+    this.scripting = true;
+    this.scripts.machines.set_value(u.machines);
+    this.scripts.local.set_value(u.local);
+    this.scripts.machines.focus();
+  }
+
+  /** Shares the scripts as typed, when they changed. */
+  saveScripts() {
+    if (!this.scripting) return;
+    const next = { machines: this.scripts.machines.value().trim(), local: this.scripts.local.value().trim() };
+    if (JSON.stringify(next) !== JSON.stringify(this.updates())) setShared(UPDATE, next);
+  }
+
+  closeScripts() {
+    this.saveScripts();
+    this.scripting = false;
+    this.handle.focus();
   }
 
   /** Runs `script` in bash in a new tab on `machine` (null: here), in a space there that is in
@@ -366,11 +410,12 @@ export default class Machines extends View {
     if (!report || !m || probed?.error) return null;
     const a = this.chosen(host), d = report.dotfiles;
     const why = a ? refusal(a) : "";
+    const script = this.updates().machines;
     const items = [
       { key: "open", icon: "terminal", tip: "Open its space", enabled: true, run: () => this.open(host) },
-      { key: "dotfiles", icon: "home", enabled: !!d, attention: d?.behind > 0,
-        tip: !d ? "No dotfiles here" : d.behind ? `Update dotfiles (${d.behind} behind)` : "Update dotfiles",
-        run: () => this.terminal(m.name, "dotfiles", `"$HOME/.scripts/dotfiles" update`) },
+      { key: "update", icon: "home", enabled: !!script, attention: d?.behind > 0,
+        tip: !script ? "No update script (Update scripts)" : d?.behind ? `Update (dotfiles ${d.behind} behind)` : "Update",
+        run: () => this.terminal(m.name, "update", script) },
     ];
     const gen = this.entry(host)?.gen?.toLowerCase();
     const flags = setupFlags(!d, !a && gen);
@@ -391,9 +436,9 @@ export default class Machines extends View {
     return { why, items };
   }
 
-  /** The dotfiles update of every machine that can take one now (reachable, dotfiles installed). */
-  everyDotfiles() {
-    return this.hosts().map((host) => this.plan(host)?.items.find((i) => i.key === "dotfiles" && i.enabled)).filter(Boolean);
+  /** The update of every machine that can take one now (reachable, a script set). */
+  everyUpdate() {
+    return this.hosts().map((host) => this.plan(host)?.items.find((i) => i.key === "update" && i.enabled)).filter(Boolean);
   }
 
   press(host, item, cx) {
@@ -407,6 +452,7 @@ export default class Machines extends View {
     if (this.typing) {
       if (name !== "escape") return false;
       if (this.naming) this.endRename(false);
+      else if (this.scripting) this.closeScripts();
       else this.closeForm();
       return true;
     }
@@ -418,7 +464,7 @@ export default class Machines extends View {
     } else if ((name === "J" || name === "K") && host) this.move(host, this.at + (name === "J" ? 1 : -1));
     else if (name === "r") this.refresh(cx, { force: true });
     else if (name === "n") this.openForm();
-    else if (name === "D") this.everyDotfiles().forEach((i) => i.run());
+    else if (name === "D") this.everyUpdate().forEach((i) => i.run());
     else if (name === "m") run("leo-tabs.max");
     else if (name === "q") run("leo-tabs.machines");
     else if (name === "?") this.help = !this.help;
@@ -432,7 +478,7 @@ export default class Machines extends View {
       this.setGen(host, GENS[(GENS.indexOf(gen) + 1) % GENS.length]);
     } else if (name === "f") this.nextFolder(host);
     else if (name === "w" && this.chosen(host)?.sanity?.url) cx.open_url(this.chosen(host).sanity.url);
-    else if (name === "d") this.press(host, item("dotfiles"), cx);
+    else if (name === "d") this.press(host, item("update"), cx);
     else if (name === "a") this.press(host, item("andromeda"), cx);
     else if (name === "s") this.press(host, item("switch"), cx);
     else if (name === "u") this.press(host, item("setup"), cx);
@@ -448,7 +494,7 @@ export default class Machines extends View {
     const focused = this.handle.is_focused();
     this.at = Math.max(0, Math.min(this.at, hosts.length - 1));
     const loading = this.listing || this.probing.size > 0;
-    const everyDotfiles = this.everyDotfiles();
+    const everyUpdate = this.everyUpdate();
 
     const header = h_flex().items_center().gap(6)
       .child(div().font_semibold().child("Machines"))
@@ -456,9 +502,11 @@ export default class Machines extends View {
       .child(div().flex_1())
       .child(iconButton(t, "add", "plus", "Add a machine (n)", (cx) => { this.form ? this.closeForm() : this.openForm(); cx.notify(); },
         { on: this.form }))
-      .child(iconButton(t, "dotfiles-all", "home", everyDotfiles.length
-        ? `Update dotfiles on ${everyDotfiles.length} machine${everyDotfiles.length > 1 ? "s" : ""} (D)` : "No machine can update dotfiles now",
-        () => everyDotfiles.forEach((i) => i.run()), { enabled: everyDotfiles.length > 0, attention: everyDotfiles.some((i) => i.attention) }))
+      .child(iconButton(t, "update-all", "home", everyUpdate.length
+        ? `Update ${everyUpdate.length} machine${everyUpdate.length > 1 ? "s" : ""} (D)` : "No machine can update now",
+        () => everyUpdate.forEach((i) => i.run()), { enabled: everyUpdate.length > 0, attention: everyUpdate.some((i) => i.attention) }))
+      .child(iconButton(t, "scripts", "sliders", "Update scripts", (cx) => { this.scripting ? this.closeScripts() : this.openScripts(); cx.notify(); },
+        { on: this.scripting }))
       .child(iconButton(t, "refresh", "refresh", "Check every machine again (r)", (cx) => this.refresh(cx, { force: true })))
       .child(maxButton(t));
 
@@ -472,6 +520,7 @@ export default class Machines extends View {
       })
       .child(header)
       .when(this.help, (el) => el.child(div().text_size(12).text_color(t.muted).whitespace_normal().child(HELP.join(" · "))))
+      .when(this.scripting, (el) => el.child(this.scriptsForm(t)))
       .when(this.form, (el) => el.child(this.addForm(t)))
       .when(hosts.length > 0, (el) => el.child(v_flex().id("machines-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)
         // A release anywhere else, or leaving the list, ends a drag without a move.
@@ -485,6 +534,24 @@ export default class Machines extends View {
           .child(div().max_w(300).text_center().whitespace_normal().text_color(t.muted)
             .child("Add a setup or a plain machine by hostname, then keep its dotfiles and andromeda up to date from here."))
           .child(div().pt(8).child(primaryButton(t, "empty-add", "Add machine", () => this.openForm()))))));
+  }
+
+  /** The update scripts (bash, run in a terminal tab), saved when a field loses focus or Done. */
+  scriptsForm(t) {
+    const field = (label, note, state) => v_flex().gap(4).text_size(12)
+      .child(div().text_color(t.foreground).child(label))
+      .child(div().text_color(t.dim).whitespace_normal().child(note))
+      .child(div().rounded(7).border(1).border_color(t.input).bg(t.surface).px(8).py(4).font_family(mono())
+        .child(Textarea.new(state).w_full().text_size(12)));
+    const local = this.scripts.local.value().trim();
+    return v_flex().gap(10).p(12).rounded(10).border(1).border_color(t.input)
+      .child(div().font_semibold().child("Update scripts"))
+      .child(field("Machines", "Runs when you update a machine, and before work on a ticket starts there.", this.scripts.machines))
+      .child(field("Local machine", "Runs when you press Run locally.", this.scripts.local))
+      .child(h_flex().gap(6).justify_end()
+        .child(textButton(t, "scripts-local", "Run locally", () => this.terminal(this.fleet, "local update", local),
+          { icon: "terminal", enabled: !!local && this.fleet !== undefined }))
+        .child(primaryButton(t, "scripts-done", "Done", (cx) => { this.closeScripts(); cx.notify(); })));
   }
 
   addForm(t) {

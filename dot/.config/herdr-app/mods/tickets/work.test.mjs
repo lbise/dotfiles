@@ -204,6 +204,14 @@ test("start work: the script, quoted; case 1 only Pi", () => {
   execFileSync("bash", ["-n", "-c", c]);
   assert.equal(startScript(folder("/r", "12-old"), { id: "12", subject: "s", env: "to4", branch: "12-old", case: 1 }),
     "cd '/r' && source sourceme && cd rom && pi --name '#12 s'");
+  // The machine's update script first: it stops at its first failing line (not only the last counts), the terminal
+  // waits for Enter, then work starts anyway.
+  const u = startScript({ path: "/r" }, { id: "12", subject: "s", branch: "12-old", case: 1, update: "echo one # it's\nfalse\necho two\n" });
+  assert.equal(u, `bash -ec 'echo one # it'\\''s\nfalse\necho two' || read -rp 'Update failed. Enter: start work anyway ' _; cd '/r' && source sourceme && cd rom && pi --name '#12 s'`);
+  execFileSync("bash", ["-n", "-c", u]);
+  const ran = (script) => execFileSync("bash", ["-c", script.replace(/; cd .*/, "; echo next")], { input: "\n", stdio: ["pipe", "pipe", "pipe"] }).toString();
+  assert.equal(ran(u), "one\nnext\n");
+  assert.equal(ran(startScript({ path: "/r" }, { id: "12", subject: "s", branch: "b", case: 1, update: "echo one" })), "one\nnext\n");
 });
 
 test("resume work: the case and branch", () => {
