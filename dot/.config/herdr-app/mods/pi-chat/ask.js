@@ -4,6 +4,7 @@
 // choices are marked and Answer (or Enter) sends them all. Skip dismisses.
 // Keys, while the card has the keyboard: number keys pick in the active question
 // (the one last picked in; a single choice moves on to the next), ↑↓ change it.
+// Nothing is cut: the question, an option's label and its description (under the label) wrap.
 
 import { div } from "gpui-kit";
 import { Input, InputState, TextView, h_flex, v_flex } from "gpui-base";
@@ -134,7 +135,7 @@ export class AskCard {
       .px(10)
       .py(7)
       .gap(10)
-      .items_center()
+      .items_start()
       .rounded(9)
       .cursor_pointer()
       .border_1()
@@ -158,18 +159,31 @@ export class AskCard {
           .text_color(on ? t.accent_foreground : t.muted)
           .child(on ? icon("check", 13) : at === this.at && index < 9 ? String(index + 1) : ""),
       )
-      .child(div().flex_none().text_size(14).text_color(t.foreground).child(option.label))
-      .when(option.recommended === true, (el) =>
-        el.child(div().flex_none().px(6).rounded(5).border_1().border_color(t.accent).text_size(11).text_color(t.accent).child("Recommended")),
-      )
-      .when(option.description, (el) => el.child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(option.description)));
+      .child(
+        v_flex()
+          .flex_1()
+          .min_w(0)
+          .gap(2)
+          .child(
+            h_flex()
+              .gap(8)
+              .items_start()
+              .child(div().min_w(0).whitespace_normal().text_size(14).line_height(1.4).text_color(t.foreground).child(option.label))
+              .when(option.recommended === true, (el) =>
+                el.child(div().flex_none().mt(1).px(6).rounded(5).border_1().border_color(t.accent).text_size(11).text_color(t.accent).child("Recommended")),
+              ),
+          )
+          .when(option.description, (el) =>
+            el.child(div().whitespace_normal().text_size(13).line_height(1.45).text_color(t.muted).child(option.description)),
+          ),
+      );
   }
 
   question(t, q, at) {
     return v_flex()
       .gap(6)
       .when(at > 0, (el) => el.mt(8).pt(14).border_t(1).border_color(t.border))
-      .child(div().text_size(15).line_height(1.5).font_medium().text_color(t.foreground).child(q.question))
+      .child(div().min_w(0).whitespace_normal().text_size(15).line_height(1.5).font_medium().text_color(t.foreground).child(q.question))
       .when(q.context, (el) =>
         el.child(div().mb(4).text_size(13).line_height(1.5).text_color(t.muted).child(TextView.markdown(`pi-chat-ask-context-${this.id}-${at}`, q.context).selectable(true))),
       )
