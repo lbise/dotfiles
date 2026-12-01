@@ -14,6 +14,8 @@
 // The Add form also asks whether to install dotfiles (complete installer, sudo) and andromeda (which
 // env); the same terminal then installs what the machine lacks (dotfiles-fleet add --dotfiles
 // --andromeda GEN). Set up does that later for a listed machine (dotfiles-fleet setup).
+// A machine whose dotfiles predate the andromeda journal (probe.py "recording" false) says "Not recording": its
+// build.py and sanity runs go unrecorded for tickets until it is updated (its Pi sessions are read from Pi's files).
 // Release: Herdr forgets the machine (hc machine rm) and the fleet list drops it; nothing on the
 // machine changes. Actions open a terminal tab on the machine so their output and prompts show:
 // update (or every machine's at once, from the header), andromeda update (pull, extract, update) and env switch (extract --force to the
@@ -620,6 +622,9 @@ export default class Machines extends View {
       news = h_flex().gap(5).items_center().min_w(0).child(spinner(t))
         .child(div().truncate().text_color(t.muted).child(mine ? (folders.some((f) => f.sanity?.state === "running") ? "Sanity running" : "Running") : `${running[0].user} is testing`));
     } else if (a && gen && a.env && gen.toLowerCase() !== a.env) news = div().text_color(t.foreground).child(`${where}on ${a.env}`);
+    // Its dotfiles predate the journal: its build.py and sanity runs are not recorded for their tickets.
+    else if (report?.recording === false) news = div().id(`deaf-${host}`).text_color(t.foreground).truncate()
+      .tooltip("Its build.py and sanity runs are not recorded for tickets until it is updated").child("Not recording");
 
     const head = h_flex().id(`row-${host}`).px(12).py(9).gap(10).items_center().cursor_pointer()
       .hover((s) => s.bg(t.hover))

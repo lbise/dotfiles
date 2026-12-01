@@ -7,13 +7,17 @@ the dotfiles checkout so "behind" is current.
 
 `andromeda` lists every ~/andromeda* folder with .git and sourceme (~/andromeda first), each with
 its runs (process cwd inside it) and latest sanity run. `journal` is the end of
-~/.local/state/andromeda-journal.jsonl (written by the zsh hook and the Pi extension).
+~/.local/state/andromeda-journal.jsonl (written by the zsh hook and the Pi extension). `sessions` are
+the Pi sessions started in one of those folders lately, read from Pi's own session files, so they are
+found on a machine without the extension too; `recording` says whether it has the extension (and the
+zsh hook, from the same dotfiles), without which its build.py and sanity runs go unrecorded.
 
   (no option)  JSON for the mod
   --text       a few lines for people (dotfiles-fleet check)
   --unsaved    what would be left behind, one line each; exit 1 if anything (dotfiles-fleet release)
 """
 
+import calendar
 import json
 import os
 import pwd
@@ -29,6 +33,10 @@ from pathlib import Path
 HOME = Path.home()
 ANDROMEDA = HOME / "andromeda"
 JOURNAL = HOME / ".local/state/andromeda-journal.jsonl"
+# shortcut: Pi's default folders; read PI_CODING_AGENT_DIR if they ever move.
+PI_SESSIONS = HOME / ".pi/agent/sessions"
+PI_JOURNAL = HOME / ".pi/agent/extensions/journal/index.ts"
+SESSION_DAYS = 30
 SANITY_URL = "https://ch03rdteam.phonak.com/shannon_sanity/{run}-{host}/index.html"
 
 
@@ -213,17 +221,48 @@ def journal():
     return out
 
 
+def sessions(roots):
+    """Pi sessions started in andromeda folder `roots` in the last SESSION_DAYS, oldest first, as the journal has them:
+    {t, kind, root, cwd, session, file, saved}. From each session file's first line (Pi writes the file once the
+    session has a message, so each was used); Pi keeps a folder's sessions in one named after it."""
+    prefix = "--" + str(ANDROMEDA)[1:].replace("/", "-")
+    since = time.time() - SESSION_DAYS * 86400
+    paths = [(str(r), os.path.realpath(r)) for r in roots]
+    try:
+        files = [f for d in PI_SESSIONS.iterdir() if d.name.startswith(prefix) for f in d.glob("*.jsonl")]
+    except OSError:
+        return []
+    out = []
+    for f in files:
+        try:
+            if f.stat().st_mtime < since:
+                continue
+            with open(f, errors="replace") as fh:
+                head = json.loads(fh.readline())
+            t = calendar.timegm(time.strptime(head["timestamp"][:19], "%Y-%m-%dT%H:%M:%S"))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        cwd = head.get("cwd")
+        root = next((r for r, real in paths if inside(cwd, r) or inside(cwd, real)), None)
+        if head.get("type") == "session" and head.get("id") and root:
+            out.append({"t": t, "kind": "session", "root": root, "cwd": cwd, "session": head["id"], "file": str(f), "saved": True})
+    return sorted(out, key=lambda e: e["t"])
+
+
 def probe():
     host = socket.gethostname().split(".")[0]
     runs = running()
+    roots = folders()
     return {
         "host": host,
         "home": str(HOME),
         "asics": asics(host),
-        "andromeda": [andromeda(root, host, runs) for root in folders()],
+        "andromeda": [andromeda(root, host, runs) for root in roots],
         "dotfiles": dotfiles(),
         "runs": runs,
         "journal": journal(),
+        "sessions": sessions(roots),
+        "recording": PI_JOURNAL.exists(),
     }
 
 
