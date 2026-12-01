@@ -18,6 +18,7 @@ const BINDINGS = [
   ["d", "Diff panel", "leo-tabs.changes"],
   ["u", "Usage panel", "leo-tabs.usage"],
   ["t", "Tickets panel", "leo-tabs.tickets"],
+  ["o", "This space's ticket", "leo-tabs.ticket"],
   // Machines is for the work machines only (user 13lbise).
   ...(/[\\/]13lbise$/i.test(home()) ? [["S", "Machines panel", "leo-tabs.machines"]] : []),
   ["n", "Next tab", "tab.next"],

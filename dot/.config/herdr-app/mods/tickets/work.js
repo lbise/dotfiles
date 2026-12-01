@@ -18,7 +18,8 @@
 //   migrated: true                                      once listed() claimed the In Progress tickets' clones
 //   last:     { "<host>:<root>": id }                    the ticket each folder was last on
 //   seen:     { id: { "<host>:<root>": { host, root, first, last, branches: { repo: branch } } } }
-//   journal:  [entry + { host, ticket }]                 journal entries (probe.py), deduped by (host, t, kind)
+//   journal:  [entry + { host, ticket }]                 journal entries and Pi sessions (probe.py), deduped by (host,
+//                                                       session id), else (host, t, kind)
 //   settled:  { id: t }                                  tickets settled (Settle), until worked on again
 // shortcut: never pruned; prune closed tickets older than N months if shared.json grows too big.
 // shortcut: a ticket branch checked out again by hand after Settle does not unsettle it; Start/Resume work does.
@@ -47,12 +48,12 @@ const current = (state, key, repos) => branchTicket(repos) ?? state.claims[key] 
 
 /** The state with a fresh shared "machines.reports" merged in (a new object; `state` is left as it is). */
 export function merge(state, reports) {
-  const s = { ...EMPTY, ...JSON.parse(JSON.stringify(state || {})) };
+  const s = JSON.parse(JSON.stringify({ ...EMPTY, ...(state || {}) })); // EMPTY's own lists stay empty
   if (s.bindings) { // before claims, Start work's links
     s.claims = { ...s.bindings, ...s.claims };
     delete s.bindings;
   }
-  const known = new Set(s.journal.map((e) => `${e.host}|${e.t}|${e.kind}`));
+  const known = new Set(s.journal.map((e) => entryKey(e.host, e)));
   for (const [host, entry] of Object.entries(reports || {})) {
     // An error entry carries the last good report, merged when it came in.
     if (!entry?.report || entry.error) continue;
@@ -67,11 +68,11 @@ export function merge(state, reports) {
       for (const r of a.repos || []) if (ticketOf(r.branch) === id) f.branches[r.name] = r.branch;
     }
     for (const e of entry.report.journal || []) {
-      const k = `${host}|${e.t}|${e.kind}`;
+      const k = entryKey(host, e);
       if (known.has(k)) {
         // A session's file shows up with its first message (probe.py "saved"); `s` is a copy.
-        const old = e.kind === "session" && s.journal.find((x) => `${x.host}|${x.t}|${x.kind}` === k);
-        if (old) old.saved = e.saved;
+        const old = e.kind === "session" && s.journal.find((x) => entryKey(x.host, x) === k);
+        if (old) old.saved = old.saved || e.saved;
         continue;
       }
       known.add(k);
@@ -79,8 +80,34 @@ export function merge(state, reports) {
       const ticket = ticketOf(e.rom_branch) ?? ticketOf(e.branch) ?? s.claims[fkey] ?? s.last[fkey] ?? null;
       if (ticket) s.journal.push({ ...e, host, ticket });
     }
+    // Sessions read from Pi's files (probe.py), found with or without the journal's Pi extension: the ticket their
+    // clone was on when they started. One no ticket covers yet is tried again with the next report.
+    for (const e of entry.report.sessions || []) {
+      const k = entryKey(host, e), ticket = !known.has(k) && ticketAt(s, keyOf(host, e.root), e.t);
+      if (!ticket) continue;
+      known.add(k);
+      s.journal.push({ ...e, host, ticket });
+    }
   }
   return s;
+}
+
+/** A journal entry's identity: a session's id (its file and the journal's Pi extension name the same one, a resume
+ *  too), else its time and kind. */
+const entryKey = (host, e) => (e.kind === "session" && e.session ? `${host}|session|${e.session}` : `${host}|${e.t}|${e.kind}`);
+
+// Start work checks the branch out and starts Pi before the next probe sees the branch.
+const SLACK = 10 * 60;
+
+/** The ticket folder `key` was on at `t` (epoch s), from what was seen of it: of the tickets seen there around then,
+ *  the one that came last; null when none was. */
+export function ticketAt(s, key, t) {
+  let best = null, from = -Infinity;
+  for (const [id, folders] of Object.entries(s.seen)) {
+    const f = folders[key];
+    if (f && f.first - SLACK <= t && t <= f.last + SLACK && f.first > from) [best, from] = [id, f.first];
+  }
+  return best;
 }
 
 /**
@@ -112,6 +139,7 @@ export function model(state, reports) {
   }
   for (const e of s.journal) {
     if (e.kind === "session" && e.saved === false) continue; // never used: nothing to reopen
+    if (e.kind === "run" && !isRun(e.cmd)) continue; // let in by an older rule
     (e.kind === "session" ? of(e.ticket).sessions : of(e.ticket).runs).push(e);
   }
   for (const w of Object.values(out)) {
@@ -170,6 +198,55 @@ export function tests(runs, prs) {
   const builds = (prs || []).flatMap((pr) => (pr.runs || []).map((r) =>
     ({ ...r, kind: "build", repo: pr.repo, number: pr.number, t: secs(new Date(r.at.replace(" ", "T")).getTime()) || 0 })));
   return [...(runs || []), ...builds].sort((x, y) => y.t - x.t);
+}
+
+/** The ticket view's status line, from model()'s entry `w` and its PRs (gitea.py): the clones it is live in (Start
+ *  work's first), the PR that matters (an open one, else the first) and how many others, and its latest test (tests()). */
+export function glance(w, prs) {
+  const pr = (prs || []).find((p) => p.state === "open") || prs?.[0] || null;
+  return { live: (w?.folders || []).filter((f) => f.live), pr, more: Math.max(0, (prs?.length || 0) - 1), test: tests(w?.runs, prs)[0] || null };
+}
+
+/** tests() with each test's repeats folded into its latest (newest first): { ...latest, count, fails }. A journal run
+ *  repeats with the same command in the same clone, a buildbot run with the same builder on the same PR; the others
+ *  (sanity, runs going on) stay as they are. */
+export function grouped(list) {
+  const out = [], by = new Map();
+  for (const r of list || []) {
+    const key = r.kind === "build" ? `b|${r.repo}#${r.number}|${r.builder}` : r.kind === "run" ? `r|${r.host}|${r.root}|${shortCmd(r.cmd, Infinity)}` : null;
+    const failed = r.kind === "build" ? r.ok === false : r.kind === "run" && r.code != null && r.code !== 0;
+    const g = key && by.get(key);
+    if (g) {
+      g.count++;
+      g.fails += failed ? 1 : 0;
+      continue;
+    }
+    const row = { ...r, count: 1, fails: failed ? 1 : 0 };
+    if (key) by.set(key, row);
+    out.push(row);
+  }
+  return out;
+}
+
+// shortcut: the journal writers' rule (.pi/agent/extensions/journal isAndromedaRun), copied to leave out entries an
+// older rule let in (a grep of build.py, a heredoc line); drop it once those entries are gone.
+const HEREDOC = /<<-?\s*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g;
+/** True when `cmd` runs build.py or sanity.py (a heredoc's body is text, not commands). */
+export function isRun(cmd) {
+  const c = String(cmd || "").replace(HEREDOC, "");
+  return /(^|[;&|(\n]\s*)(\S*\/)?(build|sanity)\.py(\s|[;&|)]|$)/.test(c)
+    || /(^|\s|\/)python[0-9.]*\s+(-\S*\s+)*(\S*\/)?(build|sanity)\.py(\s|[;&|)]|$)/.test(c);
+}
+
+/** The sanity runs that ended between two probe reports of a machine: a clone's latest run, running in `before`, done
+ *  or stopped in `after`: [{ path, sanity }] (`after`'s). One already replaced by a newer run is left out: its end
+ *  was not seen. */
+export function sanityEnded(before, after) {
+  const was = new Map((before?.andromeda || []).map((a) => [a.path, a.sanity]));
+  return (after?.andromeda || []).flatMap((a) => {
+    const old = was.get(a.path);
+    return old?.state === "running" && a.sanity?.at === old.at && a.sanity.state !== "running" ? [{ path: a.path, sanity: a.sanity }] : [];
+  });
 }
 
 /** A command on one line, from its build.py or sanity.py on (python and paths before it go), cut at `max`. */

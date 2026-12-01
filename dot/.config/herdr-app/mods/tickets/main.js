@@ -17,7 +17,10 @@
 // `c e <env> --force`, the checkout and Pi (only Pi when rom is still on the ticket's branch; a new clone is cloned
 // and logged in first), after the Machines panel's update script (shared "machines.update"; "Update first", on except on
 // the laptop); it claims the clone (spec's ## Claims: busy until the ticket is Resolved, closed or settled; the
-// Redmine list ends claims and, once, claims the In Progress tickets' clones), unsettles the ticket and sets it In Progress. Settle (Work section; offered by a toast when the panel sets a ticket Resolved) closes the
+// Redmine list ends claims and, once, claims the In Progress tickets' clones), unsettles the ticket and sets it In Progress.
+// That button (and W) is the ticket's main action (mainAction()): Go to space while its "#id" space has a Pi (a Resume
+// would start a second Pi on the same session), Settle once Resolved with something to settle. Under it a status line
+// (work.js glance()) says where it is live, its PR and its latest test; the Work section is folded until opened. Settle (Work section; offered by a toast when the panel sets a ticket Resolved) closes the
 // ticket's "#id" spaces and ends its claims, unless work there is not committed and pushed ("Settle anyway"). The tickets show as a list or as a board with a
 // column per status they are in ("tickets.view"); dragging a card to another column
 // changes its status when the tracker's workflow allows it. Close resolved (Redmine only) sets
@@ -35,10 +38,10 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { Input, InputState, Popup, ScrollHandle, Textarea, TextareaState, TextView, h_flex, v_flex } from "gpui-base";
-import { appHome, checking, exec, hc, layout, machines, nextCommand, notify, openOverlay, props, readTextFile, run as runCommand, setShared, settings, shared, spaces, theme, writeTextFile } from "herdr";
+import { agents, appHome, checking, exec, hc, layout, machines, nextCommand, notify, openOverlay, props, readTextFile, run as runCommand, setShared, settings, shared, spaces, theme, writeTextFile } from "herdr";
 import { CardsView, OPEN, TICK_MS } from "./cards.js";
-import { PROVIDERS, RELATIONS, ago, columns, dropped, inlineImages, parseSources, shortLinks, size, valueOf } from "./providers.js";
-import { inside, keyOf, laptopOf, listed, merge, model, pick, piModes, plan, prRepos, refusal, resume, settle, shortCmd, startScript, suggest, tests, ticketSpaces, unsaved, where } from "./work.js";
+import { PROVIDERS, RELATIONS, ago, columns, dropped, inlineImages, parseSources, quoteOf, shortLinks, size, valueOf } from "./providers.js";
+import { glance, grouped, inside, keyOf, laptopOf, listed, merge, model, pick, piModes, plan, prRepos, refusal, resume, settle, shortCmd, startScript, suggest, tests, ticketSpaces, unsaved, where } from "./work.js";
 
 const mono = () => settings().font_family || "JetBrains Mono";
 const lit = (off, key) => off.has(key) === key.startsWith("cl:"); // a closed status's chip starts off
@@ -65,7 +68,7 @@ const RAIL = 680; // design px of the ticket from which its fields sit in a rail
 const TWO_UP = 540; // design px of a narrow ticket from which its fields go two to a line
 const RECENT = 4; // Activity shows from the 4th-last comment on; the rest folds into "N earlier updates"
 const HELP = ["j/k ticket", "enter/o open", "esc back", "v list/board", "s source", "r refresh", "C close resolved", "m maximize", "q close",
-  "on a ticket: t title", "S status", "e description", "c comment", "ctrl-enter save/send", "w watch", "W start work", "y copy link", "b browser",
+  "on a ticket: t title", "S status", "e description", "c comment", "ctrl-enter save/send", "w watch", "W start work / go to space / settle", "y copy link", "b browser",
   "in a list: j/k ↑↓ enter", "? keys"];
 
 export default class Tickets extends View {
@@ -75,6 +78,7 @@ export default class Tickets extends View {
     this.narrow = true;
     this.handle = cx.focus_handle();
     this.listScroll = ScrollHandle.new();
+    this.mainScroll = ScrollHandle.new(); // the picked ticket's text, work and activity
     this.cursor = ""; // the ticket the keyboard is on
     this.menuAt = 0; // the open dropdown's option the keyboard is on
     this.help = false;
@@ -122,6 +126,7 @@ export default class Tickets extends View {
     this.showFields = false; // a narrow ticket's fields unfolded
     this.prs = {}; // ticket id -> { state, value: gitea.py's PRs, error }
     this.workAll = new Set(); // the Work lists shown whole: "sessions", "tests"
+    this.workOpen = false; // the Work section unfolded (the status line under the header sums it up)
     this.tails = new Set(); // the test runs whose output tail is shown
     this.start = null; // Start work's form while open: { host, root, clone, path, state, env, pi } (pick(); root null: a new clone)
     this.laptop = null; // Herdr's WSL machine as a "machines.hosts" entry (laptopOf()), once hc machine ls answered
@@ -239,7 +244,7 @@ export default class Tickets extends View {
       // shortcut: a list already on its way when Resume claims a Resolved ticket's clone ends that claim; claim again then.
       if (source.kind === "redmine" && result.state === "ok") {
         const next = listed(shared(WORK), result.value, shared(REPORTS));
-        if (JSON.stringify(next) !== JSON.stringify(shared(WORK) ?? null)) setShared(WORK, next);
+        if (JSON.stringify(next) !== JSON.stringify(shared(WORK) ?? null)) this.saveWork(next);
       }
       // A ticket picked before the list was read (openAsked) loads once it is in it.
       const picked = this.ticket();
@@ -287,13 +292,25 @@ export default class Tickets extends View {
     else delete this.drafts[this.picked];
   }
 
-  /** Shows the ticket a card asked for (shared OPEN), and takes the keyboard. */
+  /** Shows the ticket asked for (shared OPEN: a card's `key`, or the Redmine `ref` of leo-tabs' ticket button and the
+   *  sanity toasts), and takes the keyboard. */
   openAsked(cx) {
-    const key = shared(OPEN)?.key;
+    const asked = /** @type {any} */ (shared(OPEN));
+    let key = asked?.key;
+    if (!key && asked?.ref) {
+      const redmine = this.shown().find((s) => s.kind === "redmine");
+      if (!redmine) return;
+      if (redmine !== this.current()) this.choose(redmine.name, cx);
+      key = `${redmine.name}:${asked.ref}`;
+    }
     if (!key) return;
-    const source = this.current();
-    const ticket = (source && this.results[source.name]?.value || []).find((x) => x.key === key);
-    if (ticket) this.pick(ticket, cx);
+    const source = this.current(), result = source && this.results[source.name];
+    const ticket = (result?.value || []).find((x) => x.key === key);
+    // Not one of mine: opened as a link from one of them is.
+    const any = !ticket && result?.state === "ok" && asked?.ref && result.value[0];
+    const linked = any && PROVIDERS[source.kind].linked?.(`${any.url.replace(/\/issues\/\d+$/, "")}/issues/${asked.ref}`, any);
+    if (linked) this.opened[linked.key] ||= linked;
+    if (ticket || linked) this.pick(ticket || this.opened[linked.key], cx);
     else { this.stash(); this.picked = key; } // the list is still loading: load() fetches its detail
     this.handle.focus();
   }
@@ -331,6 +348,17 @@ export default class Tickets extends View {
     if (row) for (const k of row) turn(k, solo || k === key);
     else turn(key, !lit(off, key));
     setShared(OFF, [...off]);
+    cx.notify();
+  }
+
+  /** Quotes comment `c` at the end of the comment box (providers' quoteOf(): as Redmine's Quote, read back as a reply
+   *  to its author), then shows the box with the cursor after it. */
+  quote(c, cx) {
+    const quoted = quoteOf(c), text = this.comment.value().trimEnd(), next = text ? `${text}\n\n${quoted}` : quoted;
+    this.comment.set_value(next);
+    this.comment.set_selected_range({ start: next.length, end: next.length });
+    this.comment.focus();
+    this.mainScroll.scroll_to_item(1);
     cx.notify();
   }
 
@@ -454,6 +482,39 @@ export default class Tickets extends View {
     return new Map([...(l ? [l] : []), ...list].map((h) => [h.host, h]));
   }
 
+  /** Ticket `id`'s work (work.js model()), worked out once per render: each model() walks every ticket's history. */
+  workOf(id) {
+    return (this.memo ||= model(shared(WORK), shared(REPORTS)))[id];
+  }
+
+  saveWork(state) {
+    this.memo = null;
+    setShared(WORK, state);
+  }
+
+  /** Ticket `id`'s open "#id" space and its Pi (the latest to change when several; null: none), or null. */
+  openSpace(id) {
+    const space = ticketSpaces(spaces(), id)[0];
+    const pis = space ? agents().filter((a) => a.space === space.id && a.app === "pi") : [];
+    return space ? { space, pi: pis.sort((a, b) => b.seq - a.seq)[0] || null } : null;
+  }
+
+  /** The ticket's main action (the header's accent button and W): Settle once Resolved with something to settle;
+   *  Go to space while its space has a Pi (Resume would start a second Pi on the same session); else Start work
+   *  (Resume work once it has history), which opens its form. */
+  mainAction(x) {
+    const id = String(x.ref), open = this.openSpace(id);
+    if (x.status === RESOLVED && this.settlePlan(id)) return { label: "Settle", tip: "Close its space and free its clone", go: (cx) => this.settleClicked(x, cx) };
+    if (open?.pi) return { label: open.space.active ? "Go to Pi" : "Go to space", tip: `Pi is open in ${open.space.name}`, go: () => this.goTo(open) };
+    return { label: this.history(x) ? "Resume work" : "Start work", go: (cx) => this.toggleStart(x, cx), form: true };
+  }
+
+  /** Shows the ticket's space, its Pi focused (a maximized panel steps aside by itself: leo-tabs, another tab picked). */
+  goTo({ space, pi }) {
+    runCommand("space.select", { id: space.id });
+    if (pi) runCommand("pane.focus", { pane: pi.pane });
+  }
+
   /** Machine `host` for people, with the clone at `root` when it has several (work.js where()). */
   where(host, root) {
     return where(this.hosts(), shared(REPORTS), host, root);
@@ -481,7 +542,7 @@ export default class Tickets extends View {
   /** Machine `host`'s pick() for the picked ticket: the clone Start work uses there and its state. */
   pickOn(host) {
     const work = shared(WORK), id = String(this.ticket()?.ref);
-    return { host, ...pick(id, model(work, shared(REPORTS))[id], shared(REPORTS), host, work?.claims) };
+    return { host, ...pick(id, this.workOf(id), shared(REPORTS), host, work?.claims) };
   }
 
   /** Opens Start work's form on the suggested machine (or closes it). */
@@ -489,7 +550,7 @@ export default class Tickets extends View {
     if (this.start) this.start = null;
     else {
       const work = shared(WORK), id = String(x.ref);
-      this.startAt(suggest(id, model(work, shared(REPORTS))[id], shared(REPORTS), this.workHosts(), work?.claims) || {}, cx);
+      this.startAt(suggest(id, this.workOf(id), shared(REPORTS), this.workHosts(), work?.claims) || {}, cx);
     }
     cx.notify();
   }
@@ -516,14 +577,14 @@ export default class Tickets extends View {
   /** Start work's plan on the form's folder (work.js plan(): case, branch), the ticket's history and last session,
    *  and how Pi may start there (piModes(), the default first). */
   startPlan(x) {
-    const id = String(x.ref), w = model(shared(WORK), shared(REPORTS))[id];
+    const id = String(x.ref), w = this.workOf(id);
     const p = plan(id, x.title, w, this.prs[id]?.value, this.startFolder()), last = w?.sessions[0];
     return { ...p, history: this.history(x), last, modes: piModes(p.case, last, this.start?.host, this.start?.root) };
   }
 
   /** True once the ticket was worked on (a folder or a session): Start work reads "Resume work". */
   history(x) {
-    const w = model(shared(WORK), shared(REPORTS))[String(x.ref)];
+    const w = this.workOf(String(x.ref));
     return !!(w?.folders.length || w?.sessions.length);
   }
 
@@ -547,7 +608,7 @@ export default class Tickets extends View {
     this.start = null;
     const state = settle(shared(WORK), id, null);
     state.claims[keyOf(host, a.path)] = id;
-    setShared(WORK, merge(state, shared(REPORTS)));
+    this.saveWork(merge(state, shared(REPORTS)));
     cx.notify();
     if (x.status === IN_PROGRESS) return;
     cx.spawn(async (cx) => {
@@ -571,7 +632,9 @@ export default class Tickets extends View {
     const pi = { resume: "resumes the last session", fork: "forks the last session", fresh: "starts a new session" }[s.pi];
     const elsewhere = p.last && p.last.host !== s.host ? ` (the last session is on ${this.where(p.last.host)}, it can't move)` : "";
     const steps = p.case === 3 ? "every PR is merged: checks out a new branch in rom" : p.case === 2 ? "checks the ticket's branch out again in rom" : "checks out the branch in rom";
-    const sure = `${asking ? "Sure? " : ""}${s.update ? "Updates the machine. " : ""}`;
+    // Its dotfiles predate the journal (probe.py "recording"): Update first brings it.
+    const deaf = !s.update && /** @type {any} */ (shared(REPORTS))?.[s.host]?.report?.recording === false;
+    const sure = `${asking ? "Sure? " : ""}${s.update ? "Updates the machine. " : ""}${deaf ? "Its runs are not recorded until it is updated. " : ""}`;
     const note = why || (piOnly ? `${sure}rom is on ${p.branch}: Pi ${pi} there${elsewhere}${s.update ? "" : ", nothing else"}`
       : s.clone ? `${sure}No free clone on ${this.where(s.host)} (${s.state}): clones andromeda into ~/${s.clone} (about 6 GB), extracts ${s.env}, ${steps}; Pi ${pi}${elsewhere}`
       : `${sure}Pulls, then c e ${s.env} --force resets every tracked change in ${this.where(s.host, s.root)}, ${steps}; Pi ${pi}${elsewhere}`);
@@ -598,7 +661,7 @@ export default class Tickets extends View {
   /** What Settle would do for ticket `id` now: its "#id" spaces and the unsaved work it waits for; null when it has
    *  neither a space, a live folder nor a claim (nothing to settle). */
   settlePlan(id) {
-    const w = model(shared(WORK), shared(REPORTS))[id], open = ticketSpaces(spaces(), id);
+    const w = this.workOf(id), open = ticketSpaces(spaces(), id);
     if (!open.length && !w?.folders.some((f) => f.live) && !Object.values(shared(WORK)?.claims || {}).includes(id)) return null;
     return { spaces: open, why: unsaved(w, shared(REPORTS), id, (host, root) => this.where(host, root)) };
   }
@@ -611,7 +674,7 @@ export default class Tickets extends View {
     if (!p) return "";
     if (p.why && !anyway) return p.why;
     for (const s of p.spaces) runCommand("space.close", { id: s.id, confirmed: true });
-    setShared(WORK, merge(settle(shared(WORK), id, Math.floor(Date.now() / 1000)), shared(REPORTS)));
+    this.saveWork(merge(settle(shared(WORK), id, Math.floor(Date.now() / 1000)), shared(REPORTS)));
     return "";
   }
 
@@ -658,9 +721,9 @@ export default class Tickets extends View {
    *  "Show all"; an empty group is left out, but Machines says "Not worked on yet". */
   work(t, x, heading, cx) {
     const id = String(x.ref), hosts = this.hosts();
-    const w = model(shared(WORK), shared(REPORTS))[id] || { folders: [], sessions: [], runs: [] };
+    const w = this.workOf(id) || { folders: [], sessions: [], runs: [] };
     const prs = this.prsOf(x, w, cx);
-    const runs = tests(w.runs, prs.value);
+    const runs = grouped(tests(w.runs, prs.value));
     const fig = (text, color = t.muted) => div().flex_none().font_family(mono()).text_size(12).text_color(color).child(text);
     const meta = (...parts) => h_flex().gap(6).flex_wrap().items_center().text_size(12).text_color(t.muted)
       .children(parts.filter(Boolean).flatMap((p, i) => (i ? [div().text_color(t.dim).child("·"), p] : [p])));
@@ -705,17 +768,17 @@ export default class Tickets extends View {
         (cx) => cx.open_url(pr.url), "Open in Gitea"));
     const pulls = prRows.length > 0 && group("Pull requests", prs.value?.length || 0, prRows);
 
-    // Tests: what ran and its result, then when, where and how long; a click shows the output or opens the report.
+    // Tests: what ran and its (latest) result, then when, where, how long and how often ("3 runs · 1 failed"); a click
+    // shows the latest output or opens the report.
     const testRows = latest("tests", runs).map((r) => {
       const key = `${r.kind}-${r.host || r.repo}-${r.t}-${r.build ?? ""}`;
-      const [what, result, color, where, figure] = r.kind === "build" ? [r.builder, r.result, r.ok === false ? t.ansi1 : r.ok ? t.foreground : t.muted, "buildbot", `#${r.build}`]
-        : r.kind === "sanity" ? [`sanity ${r.name}${r.failed?.length ? `: ${r.failed.join(", ")}` : ""}`, r.failed?.length ? `${r.failed.length} failed` : r.state, r.failed?.length ? t.ansi1 : t.muted, this.where(r.host, r.root), ""]
-        : r.kind === "running" ? [shortCmd(r.cmd), "running", t.muted, this.where(r.host, r.root), ""]
-        : [shortCmd(r.cmd), r.code === 0 ? "pass" : r.code == null ? "unknown" : "fail", r.code === 0 ? t.foreground : r.code == null ? t.muted : t.ansi1, this.where(r.host, r.root), took(r.secs)];
+      const [what, result, color] = outcome(t, r);
+      const [where, figure] = r.kind === "build" ? ["buildbot", `#${r.build}`] : [this.where(r.host, r.root), r.kind === "run" ? took(r.secs) : ""];
       const click = r.url ? (cx) => cx.open_url(r.url) : r.tail ? (cx) => flip(this.tails, key, cx) : null;
       return v_flex()
         .child(row(`wt-${key}`, wraps(what, r.kind !== "build"), div().flex_none().text_size(12.5).text_color(color).child(result),
-          meta(stamp(r.t), div().child(where), figure && fig(figure)), click, r.url ? "Open the report" : "Show the output"))
+          meta(stamp(r.t), div().child(where), figure && fig(figure),
+            r.count > 1 && div().child(`${r.count} runs${r.fails ? ` · ${r.fails} failed` : ""}`)), click, r.url ? "Open the report" : "Show the output"))
         .when(this.tails.has(key), (el) => el.child(v_flex().mx(6).mb(6).px(10).py(6).rounded(8).bg(mix(t.background, t.surface, 0.5))
           .font_family(mono()).text_size(12).text_color(t.muted).children(r.tail.split("\n").map((l) => div().child(l)))));
     });
@@ -731,17 +794,55 @@ export default class Tickets extends View {
     });
     const sessions = w.sessions.length > 0 && group("Pi sessions", w.sessions.length, [...sessionRows, more("sessions", w.sessions.length)]);
 
-    // Settle: offered while there is a space or a live clone (the accent one once Resolved), else when it was.
+    // Settle: offered while there is a space or a live clone (once Resolved, the header's main action), else when it was.
     const settleable = !!this.settlePlan(id);
-    const settled = settleable ? button(t, "settle", "Settle", !this.saving, (cx) => this.settleClicked(x, cx), x.status === RESOLVED)
+    const settled = settleable ? x.status !== RESOLVED && button(t, "settle", "Settle", !this.saving, (cx) => this.settleClicked(x, cx))
       : w.settled && div().flex_none().text_size(12.5).text_color(t.muted).child(`Settled ${when(w.settled * 1000).slice(5)}`);
+    // Folded: the status line under the header says where it is, its PR and its latest test.
+    const fold = h_flex().id("work-fold").gap(6).items_center().cursor_pointer()
+      .on_click((_e, cx) => { this.workOpen = !this.workOpen; cx.notify(); })
+      .child(div().text_color(t.muted).child(svg(PI(this.workOpen ? "chevron-down" : "chevron-right")).size(13))).child("Work");
     return v_flex()
-      .child(heading("Work", "", settled || null))
-      .when(!!this.settling && settleable, (el) => el.child(h_flex().mb(8).gap(6).items_center().text_size(12)
-        .child(div().flex_1().min_w(0).whitespace_normal().text_color(t.ansi1).child(`Settling would lose: ${this.settling}`))
-        .child(button(t, "settle-cancel", "Cancel", true, (cx) => { this.settling = ""; cx.notify(); }))
-        .child(button(t, "settle-anyway", "Settle anyway", !this.saving, (cx) => this.settleClicked(x, cx, true), true))))
-      .child(v_flex().gap(14).child(machines).when(!!pulls, (el) => el.child(pulls)).when(!!tested, (el) => el.child(tested)).when(!!sessions, (el) => el.child(sessions)));
+      .child(heading(fold, "", settled || null))
+      .when(this.workOpen, (el) => el.child(v_flex().gap(14).child(machines).when(!!pulls, (el) => el.child(pulls)).when(!!tested, (el) => el.child(tested)).when(!!sessions, (el) => el.child(sessions))));
+  }
+
+  /** The status line under the state row: where the ticket is live (machine, rom branch), the PR that matters and
+   *  the latest test, between short rules as the chat's status bar (narrow: one to a line, as a rule would dangle
+   *  at the end of a wrapped one); the folded Work section has the rest. */
+  glanceLine(t, x, cx, wide) {
+    const w = this.workOf(String(x.ref));
+    if (!w) return null;
+    const g = glance(w, this.prsOf(x, w, cx).value);
+    const mono_ = (text, color = t.muted) => div().min_w(0).truncate().font_family(mono()).text_size(12).text_color(color).child(text);
+    const link = (el, tip, url) => el.rounded(5).px(4).mx(-4).cursor_pointer().hover((s) => s.bg(t.surface)).tooltip(tip).on_click((_e, cx) => cx.open_url(url));
+    const parts = [];
+    if (g.live.length) {
+      const f = g.live[0], branch = f.branches.rom || Object.values(f.branches)[0];
+      parts.push(h_flex().min_w(0).gap(6).items_center()
+        .child(div().flex_none().text_color(t.foreground).child(this.where(f.host, f.root)))
+        .when(!!branch, (el) => el.child(mono_(branch)))
+        .when(g.live.length > 1, (el) => el.child(mono_(`+${g.live.length - 1}`, t.dim).flex_none())));
+    }
+    if (g.pr) {
+      parts.push(link(h_flex().id("glance-pr").flex_none().gap(6).items_center(), g.pr.title, g.pr.url)
+        .child(div().child(`PR ${g.pr.repo.split("/").pop()}`)).child(mono_(`#${g.pr.number}`).flex_none())
+        .child(div().text_color(g.pr.state === "open" ? t.foreground : t.muted).child(g.pr.state))
+        .when(g.more > 0, (el) => el.child(mono_(`+${g.more}`, t.dim).flex_none())));
+    }
+    if (g.test) {
+      const [what, result, color] = outcome(t, g.test);
+      parts.push(h_flex().id("glance-test").min_w(0).gap(6).items_center()
+        .when(!!g.test.url, (el) => link(el, "Open the report", g.test.url))
+        .child(mono_(what))
+        .child(div().flex_none().text_color(color).child(result))
+        .when(!!g.test.t, (el) => el.child(mono_(ago(new Date(g.test.t * 1000).toISOString()), t.dim).flex_none())));
+    }
+    if (!parts.length) return null;
+    if (!wide) return v_flex().mt(8).gap(4).text_size(12.5).text_color(t.muted).min_w(0).children(parts.map((p) => p.min_h(20)));
+    const rule = () => div().w(1).h(12).flex_none().bg(t.border);
+    return h_flex().mt(8).h(22).gap(10).items_center().text_size(12.5).text_color(t.muted).min_w(0)
+      .children(parts.flatMap((p, i) => (i ? [rule(), p] : [p])));
   }
 
   // Dropdowns -------------------------------------------------------------
@@ -888,7 +989,7 @@ export default class Tickets extends View {
     else if (name === "e") this.edit({ attr: "description", value: value.description }, cx);
     else if (name === "c") this.comment.focus();
     else if (name === "w" && value.me && value.watchers) this.apply(value.watchers.some((w) => w.id === value.me) ? { unwatch: value.me } : { watch: value.me }, cx);
-    else if (name === "W" && this.sourceOf(ticket)?.kind === "redmine") this.toggleStart(ticket, cx);
+    else if (name === "W" && this.sourceOf(ticket)?.kind === "redmine") this.mainAction(ticket).go(cx);
     else if (name === "y") this.copy(ticket, cx);
     else if (name === "b") cx.open_url(ticket.url);
     else return false;
@@ -1121,6 +1222,7 @@ export default class Tickets extends View {
   }
 
   render(cx) {
+    this.memo = null; // workOf(): the shared work state may have changed since
     if (this.cards) return this.cards.render();
     const t = theme();
     const off = this.off();
@@ -1428,17 +1530,26 @@ export default class Tickets extends View {
       .child(iconButton(t, "open", ICON("external"), "Open in browser (b)", (cx) => cx.open_url(x.url)))
       .when(!!close, (el) => el.child(iconButton(t, "close-detail", PI("close"), "Close (esc)", close)));
     const assignee = entryOf("assigned_to_id")?.text;
+    const main = redmine && this.mainAction(x);
     const state = h_flex().gap(10).items_center().min_w(0)
       .child(statusEntry ? this.dropdown(t, statusEntry, false, "status") : h_flex().h(28).px(10).flex_none().items_center().rounded(7).bg(t.surface).font_weight(500).child(x.status))
       .child(h_flex().flex_1().min_w(0).gap(6).items_center().text_size(12.5).text_color(t.muted)
         .when(rail && !!assignee, (el) => el.child(div().min_w(0).truncate().child(assignee)).child(div().flex_none().text_color(t.dim).child("·")))
         .when(!!x.updated, (el) => el.child(div().flex_none().child("updated")).child(fig(ago(x.updated), t.muted)).child(div().flex_none().child("ago"))))
-      .when(redmine, (el) => el.child(button(t, "start", this.history(x) ? "Resume work" : "Start work", !this.saving, (cx) => this.toggleStart(x, cx), true, true)));
+      // Not the accent while its own form (and its accent button) is open.
+      .when(!!main, (el) => el.child(button(t, "start", main.label, !this.saving, main.go, !(main.form && this.start), true).when(!!main.tip, (b) => b.tooltip(main.tip))));
+    const line = redmine && this.glanceLine(t, x, cx, rail);
+    const settleable = !!this.settling && redmine && !!this.settlePlan(String(x.ref));
     const head = v_flex().flex_none().px(pad).pt(12).pb(14).gap(4).border_b(1).border_color(t.border)
       .child(idLine)
       .child(div().mt(2).mb(6).text_size(rail ? 18 : 17).font_weight(600).whitespace_normal()
         .child(titleEntry ? this.typed(t, titleEntry, "title") : div().child(x.title)))
       .child(state)
+      .when(!!line, (el) => el.child(line))
+      .when(settleable, (el) => el.child(h_flex().mt(8).gap(6).items_center().text_size(12)
+        .child(div().flex_1().min_w(0).whitespace_normal().text_color(t.ansi1).child(`Settling would lose: ${this.settling}`))
+        .child(button(t, "settle-cancel", "Cancel", true, (cx) => { this.settling = ""; cx.notify(); }))
+        .child(button(t, "settle-anyway", "Settle anyway", !this.saving, (cx) => this.settleClicked(x, cx, true), true))))
       .when(!!this.start, (el) => el.child(div().mt(10).child(this.startForm(t, x))))
       .when(!!this.failed, (el) => el.child(div().mt(8).text_color(t.ansi1).whitespace_normal().child(this.failed)))
       .when(!!d?.error, (el) => el.child(div().mt(8).text_color(t.ansi1).whitespace_normal().child(d.error)));
@@ -1593,10 +1704,14 @@ export default class Tickets extends View {
       .sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
     const said = items.flatMap((it, i) => (it.comment ? [i] : []));
     const from = this.allActivity || said.length <= RECENT ? 0 : said[said.length - RECENT];
-    const comment = (c) => h_flex().py(10).gap(10).items_start()
+    // A comment; pointed at, a reply button at its right quotes it into the comment box.
+    const comment = (c) => this.hovered(h_flex().id(`c-${c.at}`).py(10).gap(10).items_start(), `c-${c.at}`)
       .child(avatar(t, c.author, 22).mt(1))
       .child(v_flex().flex_1().min_w(0)
-        .child(h_flex().h(22).gap(8).items_center().child(div().font_weight(500).child(c.author)).child(fig(stamp(c.at))))
+        .child(h_flex().h(22).gap(8).items_center().child(div().font_weight(500).child(c.author)).child(fig(stamp(c.at)))
+          .child(div().flex_1())
+          .child(iconButton(t, `quote-${c.at}`, ICON("reply"), "Quote in a reply", (cx) => this.quote(c, cx), false, true)
+            .when(this.hover !== `c-${c.at}`, (el) => el.invisible())))
         .when(!!c.replyTo, (el) => el.child(h_flex().mt(4).mb(6).child(h_flex().h(22).px(7).gap(5).items_center().rounded(5).bg(t.surface).text_size(12).text_color(t.muted)
           .child(svg(ICON("reply")).size(12)).child(c.replyTo))))
         .child(markdown(`c-${x.key}-${c.at}`, c.body)));
@@ -1620,21 +1735,24 @@ export default class Tickets extends View {
         .on_click((_e, cx) => toggle("allActivity", cx))
         .child(svg(PI("chevron-right")).size(13)).child(`${from} earlier update${from > 1 ? "s" : ""}`)
         .child(div().flex_1().h(1).bg(t.border))))
-      .children(items.slice(from).map((it) => (it.comment ? comment(it) : event(it))))
-      .child(v_flex().id("comment-box").mt(14).pt(12).pb(10).pl(14).pr(12).rounded(14).bg(t.surface).border_1().border_color(mix(t.border, t.accent, 0.45))
+      .children(items.slice(from).map((it) => (it.comment ? comment(it) : event(it))));
+    // Its own child of the scrolling column, which quote() scrolls to.
+    const reply = v_flex().id("comment-box").pt(12).pb(10).pl(14).pr(12).rounded(14).bg(t.surface).border_1().border_color(mix(t.border, t.accent, 0.45))
         .child(Textarea.new(this.comment).w_full().text_size(14))
-        .child(h_flex().mt(8).items_center().text_size(12).text_color(t.dim).child("Markdown · ctrl-enter sends").child(div().flex_1()).child(sendButton)));
+        .child(h_flex().mt(8).items_center().text_size(12).text_color(t.dim).child("Markdown · ctrl-enter sends").child(div().flex_1()).child(sendButton));
 
     const work = redmine && this.work(t, x, heading, cx);
     const links = [relations, watchers, attachments].filter(Boolean);
     if (!rail) {
-      return root.child(v_flex().id("ticket-main").flex_1().min_h(0).overflow_y_scrollbar()
-        .child(v_flex().px(pad).pt(14).pb(18).gap(24).child(fieldsBlock).child(description).when(!!work, (el) => el.child(work)).children(links).child(activity)));
+      return root.child(v_flex().id("ticket-main").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.mainScroll)
+        .child(v_flex().px(pad).pt(14).gap(24).child(fieldsBlock).child(description).when(!!work, (el) => el.child(work)).children(links).child(activity))
+        .child(div().px(pad).pt(14).pb(18).child(reply)));
     }
     const rule = () => div().h(1).flex_none().bg(t.border);
     return root.child(h_flex().flex_1().min_h(0).items_start()
-      .child(v_flex().id("ticket-main").flex_1().min_w(0).h_full().overflow_y_scrollbar()
-        .child(v_flex().px(24).pt(20).pb(28).gap(28).child(description).when(!!work, (el) => el.child(work)).child(activity)))
+      .child(v_flex().id("ticket-main").flex_1().min_w(0).h_full().overflow_y_scrollbar().track_scroll(this.mainScroll)
+        .child(v_flex().px(24).pt(20).gap(28).child(description).when(!!work, (el) => el.child(work)).child(activity))
+        .child(div().px(24).pt(14).pb(28).child(reply)))
       .child(v_flex().id("ticket-rail").w(244).flex_none().h_full().border_l(1).border_color(t.border).overflow_y_scrollbar()
         .child(v_flex().p(14).pb(20).gap(14).child(fieldsBlock).children(links.flatMap((s) => [rule(), s])))));
   }
@@ -1722,6 +1840,18 @@ function button(t, id, text, enabled, onClick, primary = false, tall = false) {
     .when(enabled, (el) => el.cursor_pointer().hover((s) => (primary ? s.opacity(0.86) : s.bg(t.raised).text_color(t.foreground)))
       .on_click((_e, cx) => onClick(cx)))
     .child(text);
+}
+
+/** A test's what, its result and the result's colour (work.js tests()): a buildbot run, a sanity run, a run going
+ *  on, or a journal run (exit code 0 passes). */
+function outcome(t, r) {
+  if (r.kind === "build") return [r.builder, r.result, r.ok === false ? t.ansi1 : r.ok ? t.foreground : t.muted];
+  if (r.kind === "sanity") {
+    const failed = r.failed?.length;
+    return [`sanity ${r.name}${failed ? `: ${r.failed.join(", ")}` : ""}`, failed ? `${failed} failed` : r.state, failed ? t.ansi1 : t.muted];
+  }
+  if (r.kind === "running") return [shortCmd(r.cmd), "running", t.muted];
+  return [shortCmd(r.cmd), r.code === 0 ? "pass" : r.code == null ? "unknown" : "fail", r.code === 0 ? t.foreground : r.code == null ? t.muted : t.ansi1];
 }
 
 /** A local date and time, "2026-11-16 13:05". */

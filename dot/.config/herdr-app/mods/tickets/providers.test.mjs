@@ -1,6 +1,6 @@
 // node mods/tickets/providers.test.mjs
 import assert from "node:assert/strict";
-import { PROVIDERS, ago, columns, dropped, inlineImages, parseSources, size, valueOf } from "./providers.js";
+import { PROVIDERS, ago, quoteOf, replyOf as readReply, columns, dropped, inlineImages, parseSources, size, valueOf } from "./providers.js";
 
 const { redmine, github } = PROVIDERS;
 
@@ -73,7 +73,9 @@ assert.deepEqual(detail.relations, [
 ]);
 assert.deepEqual(detail.attachments, [{ id: 30, name: "log.txt", size: 2048, author: "Ann", at: "t", description: "the log", url: "https://rm/redmine/attachments/30" }]);
 assert.deepEqual([detail.watchers, detail.me], [[{ id: 5, name: "Bob" }], 5]);
-assert.deepEqual(detail.comments, [{ author: "Bob", at: "2026-11-02T00:00:00Z", body: "Hi" }]);
+assert.deepEqual(detail.comments, [{ author: "Bob", at: "2026-11-02T00:00:00Z", note: 1, body: "Hi" }]);
+// A note's number counts every journal, as Redmine's #note-N does.
+assert.equal(view({ ...issue, journals: [...issue.journals].reverse() }, null).comments[0].note, 2);
 // The tracker's unused standard fields are left out; project, tracker and private always show.
 assert.deepEqual(view(issue, ["assigned_to_id"]).form.map((f) => f.attr).slice(0, 6), ["subject", "status_id", "project_id", "tracker_id", "assigned_to_id", "is_private"]);
 
@@ -187,4 +189,12 @@ console.log("ok");
     "see [#4](https://rm/issues/4), [x](https://rm/issues/3) <https://rm/issues/5> https://rm/issues/6#note-2");
   assert.equal(shortLinks("Blocks #27, (#28) and #note-3, `#29` and C#30\n```\n#31\n```", "https://rm"),
     "Blocks [#27](https://rm/issues/27), ([#28](https://rm/issues/28)) and #note-3, `#29` and C#30\n```\n#31\n```");
+}
+
+{
+  // A quote reads back as a reply to its author; blank lines stay in it.
+  const q = quoteOf({ author: "Ann Lee", note: 3, body: "Line one\r\n\r\nLine two\n" });
+  assert.equal(q, "Ann Lee wrote in #note-3:\n> Line one\n>\n> Line two\n\n");
+  assert.deepEqual(readReply(`${q}Thanks`), { body: "Thanks", replyTo: "Ann Lee" });
+  assert.equal(quoteOf({ author: "bob", body: "hi" }), "bob wrote:\n> hi\n\n");
 }

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { EMPTY, branchName, branchTicket, laptopOf, listed, merge, model, onTicket, pick, piModes, piStart, plan, prRepos, refusal, resume, settle, shortCmd, startScript, suggest, tests, ticketOf, ticketSpaces, unsaved, where } from "./work.js";
+import { EMPTY, branchName, branchTicket, glance, grouped, isRun, laptopOf, sanityEnded, ticketAt, listed, merge, model, onTicket, pick, piModes, piStart, plan, prRepos, refusal, resume, settle, shortCmd, startScript, suggest, tests, ticketOf, ticketSpaces, unsaved, where } from "./work.js";
 
 const repos = (rom, apps = "to4/master") => [{ name: "top", branch: "master" }, { name: "apps", branch: apps }, { name: "rom", branch: rom }];
 const folder = (path, rom, extra = {}) => ({ name: path.split("/").pop(), path, repos: repos(rom, extra.apps), runs: extra.runs || [], sanity: extra.sanity || null });
@@ -62,7 +62,7 @@ test("runs: running ones and the latest sanity of a live folder, newest first", 
     runs: [{ tool: "build", args: "-p x", mine: true }, { tool: "build", args: "-p y", mine: false }, { tool: "sanity", args: "to4", mine: true }],
     sanity: { name: "to4_reg", at: 250, state: "running", failed: [] },
   });
-  const journal = [{ t: 220, kind: "run", root: "/a", rom_branch: "12-x", cmd: "b", code: 1 }];
+  const journal = [{ t: 220, kind: "run", root: "/a", rom_branch: "12-x", cmd: "python3 build.py", code: 1 }];
   const reports = { h1: report(300, [live], journal) };
   const s = merge(merge(EMPTY, { h1: report(200, [folder("/a", "12-x")]) }), reports);
   const runs = model(s, reports)[12].runs;
@@ -284,4 +284,61 @@ test("start work: another ticket's claimed clone is not free", () => {
   assert.equal(suggest("12", undefined, reports, ["h1"], { "h1:/h/andromeda": "7" }).root, "/h/andromeda-3");
   assert.deepEqual(suggest("12", undefined, reports, ["h1"], { "h1:/h/andromeda": "7", "h1:/h/andromeda-3": "8" }),
     { host: "h1", root: null, clone: "andromeda-2", path: "/h/andromeda-2", state: "on #7, on #8" });
+});
+
+test("glance: live clones, the open PR first, the latest test", () => {
+  const w = { folders: [{ host: "h1", root: "/a", live: false }, { host: "h1", root: "/b", live: true }], runs: [{ kind: "run", t: 100, cmd: "build.py" }] };
+  const prs = [{ state: "merged", number: 1, runs: [] }, { state: "open", number: 2, runs: [{ at: "2026-11-25 18:30", ok: true }] }];
+  const g = glance(w, prs);
+  assert.deepEqual(g.live.map((f) => f.root), ["/b"]);
+  assert.equal(g.pr.number, 2);
+  assert.equal(g.more, 1);
+  assert.equal(g.test.kind, "build"); // 2026 is after t = 100
+  assert.deepEqual(glance(undefined, undefined), { live: [], pr: null, more: 0, test: null });
+});
+
+test("isRun: build.py and sanity.py runs, not a grep of them nor a heredoc's text", () => {
+  assert.ok(isRun("python3 /h/andromeda/build.py --platform=default -p prj/docs/pwp_spec"));
+  assert.ok(isRun("cd rom\npython3 build.py -p x"));
+  assert.ok(!isRun("sed -n 1,80p SKILL.md | grep -n 'build.py'"));
+  assert.ok(!isRun("cat > README.md <<'EOF'\nbuild.py -p rom/prj/docs/pwp\nEOF"));
+  assert.ok(isRun("cat > a <<EOF\nx\nEOF\npython3 build.py"));
+});
+
+test("grouped: a test's repeats fold into its latest, with counts", () => {
+  const run = (t, cmd, code, root = "/a") => ({ kind: "run", host: "h1", root, t, cmd, code });
+  const g = grouped([run(3, "python3 build.py -p x", 0), run(2, "build.py -p x", 1), run(1, "build.py -p y", 1), run(0, "build.py -p x", 0, "/b"),
+    { kind: "sanity", t: 0 }, { kind: "build", repo: "r", number: 1, builder: "b1", ok: false, t: 0 }, { kind: "build", repo: "r", number: 1, builder: "b1", ok: true, t: 0 }]);
+  assert.deepEqual(g.map((r) => [r.kind, r.t, r.count, r.fails]), [["run", 3, 2, 1], ["run", 1, 1, 1], ["run", 0, 1, 0], ["sanity", 0, 1, 0], ["build", 0, 2, 1]]);
+});
+
+test("sanityEnded: the same run, running before, done or stopped now", () => {
+  const rep = (...sanity) => ({ andromeda: sanity.map((s, i) => ({ path: `/c${i}`, sanity: s })) });
+  const before = rep({ at: 1, state: "running" }, { at: 1, state: "running" }, { at: 1, state: "running" }, { at: 1, state: "done" });
+  const after = rep({ at: 1, state: "done", failed: [] }, { at: 1, state: "running" }, { at: 2, state: "running" }, { at: 1, state: "done" });
+  assert.deepEqual(sanityEnded(before, after), [{ path: "/c0", sanity: { at: 1, state: "done", failed: [] } }]);
+  assert.deepEqual(sanityEnded(undefined, after), []);
+});
+
+test("model leaves out journal runs that are not runs", () => {
+  const s = { ...EMPTY, journal: [{ kind: "run", ticket: "12", t: 1, cmd: "grep build.py x" }, { kind: "run", ticket: "12", t: 2, cmd: "python3 build.py" }] };
+  assert.deepEqual(model(s, {})[12].runs.map((r) => r.t), [2]);
+});
+
+test("sessions from Pi's files: the ticket the clone was on when they started, once each", () => {
+  // The clone: on 28063 since long, on 31647 from 1000 to 5000 (seen by probes), then on 28063 again.
+  let s = { ...EMPTY, seen: { 28063: { "h1:/a": { host: "h1", root: "/a", first: 0, last: 9000, branches: {} } },
+    31647: { "h1:/a": { host: "h1", root: "/a", first: 1000, last: 5000, branches: {} } } }, claims: { "h1:/a": "28063" } };
+  assert.equal(ticketAt(s, "h1:/a", 2000), "31647");
+  assert.equal(ticketAt(s, "h1:/a", 8000), "28063");
+  assert.equal(ticketAt(s, "h1:/a", 950), "31647"); // started just before the probe saw the branch
+  assert.equal(ticketAt(s, "h2:/a", 2000), null);
+  const session = (t, id) => ({ t, kind: "session", root: "/a", cwd: "/a/rom", session: id, file: `/f/${id}`, saved: true });
+  const r = (at, sessions, journal = []) => ({ h1: { at: at * 1000, report: { home: "/h", andromeda: [], journal, sessions } } });
+  s = merge(s, r(9000, [session(2000, "a"), session(8000, "b"), session(-99999, "old")]));
+  assert.deepEqual(s.journal.map((e) => [e.session, e.ticket]), [["a", "31647"], ["b", "28063"]]);
+  // The extension's entry of the same session, and the next report, add nothing.
+  s = merge(s, r(9100, [session(2000, "a"), session(8000, "b")], [{ ...session(8000, "b"), rom_branch: "28063-x" }]));
+  assert.equal(s.journal.length, 2);
+  assert.deepEqual(model(s, {})[31647].sessions.map((e) => e.session), ["a"]);
 });

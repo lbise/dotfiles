@@ -1,5 +1,6 @@
 // Clone of Herdr's built-in tabs mod (read-only, replaced on every start), plus
-// Usage, Tickets and Machines side panels after Files/Changes. It owns the side panel:
+// Usage, Tickets and Machines side panels after Files/Changes, and in a ticket's "#id" space a button that opens
+// that ticket there (leo-tabs.ticket; leo-tabs.open-ticket-<id> for the sanity toasts). It owns the side panel:
 // `leo-tabs.<panel>` toggles one, `leo-tabs.max` maximizes the shown one (the
 // chat hidden, the panel across the work area) or restores it; the panels'
 // own maximize buttons run the same command. The keyboard follows: a panel shown
@@ -28,6 +29,9 @@ async function recordTheme(name) {
   if (saved.theme === name) return;
   await writeTextFile(path, `${JSON.stringify({ ...saved, theme: name }, null, 2)}\n`, text);
 }
+
+/** The Redmine ticket the active space is named after ("#31511 subject": the Tickets mod names them so), or undefined. */
+const spaceTicket = () => /^#(\d+)(?:\s|$)/.exec(spaces().find((s) => s.active)?.name ?? "")?.[1];
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -60,6 +64,8 @@ export default class Tabs extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "max") this.maximize(cx);
+        else if (command === "ticket") this.openTicket(spaceTicket(), cx);
+        else if (/^open-ticket-\d+$/.test(command)) this.openTicket(command.slice("open-ticket-".length), cx);
         else if (PANELS.includes(command)) this.toggle(command, cx);
         cx.notify();
       }
@@ -120,6 +126,17 @@ export default class Tabs extends View {
     if (this.panels[space.id] === now) return;
     this.panels[space.id] = now;
     localStorage.setItem("panels", JSON.stringify(this.panels));
+  }
+
+  /** Shows Redmine ticket `ref` in the Tickets panel (shared "tickets.open", read by the panel's copy when it starts,
+   *  or on tickets.open once it runs), as its cards do. */
+  openTicket(ref, cx) {
+    if (!ref) return;
+    setShared("tickets.open", { ref, at: Date.now() });
+    run("layout.select", { stack: "panel-body", child: "tickets" });
+    run("layout.show", { id: "panel" });
+    this.focusPanel("tickets", cx);
+    cx.timer.after(SETTLE_MS, () => run("tickets.open"));
   }
 
   toggle(id, cx) {
@@ -220,6 +237,7 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
+    const ticket = spaceTicket();
     const enabled = shared("workspace.panels") ?? ["files", "changes"];
     this.syncPanel(space, panel, body, [...enabled, ...MINE]);
     // Never an empty work area: the chat comes back once the maximized panel closes.
@@ -240,6 +258,13 @@ export default class Tabs extends View {
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
+      // In a ticket's space: its id, which opens it in the Tickets panel.
+      .when(Boolean(ticket), el => el.child(div().id("space-ticket").h(28).px(8).gap(6).flex_none().flex().items_center().rounded(7)
+        .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
+        .tooltip(`Open #${ticket} in Tickets (prefix o)`).accessibility_label(`Open ticket ${ticket}`)
+        .on_click((_e, cx) => this.openTicket(ticket, cx))
+        .child(svg("mods/tickets/tickets.svg").size(15))
+        .child(div().font_family(settings().font_family || "JetBrains Mono").text_size(12).child(`#${ticket}`))))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Diff", "mods/changes/changes.svg")))
       .child(panelButton("usage", "Usage", "mods/usage/usage.svg"))

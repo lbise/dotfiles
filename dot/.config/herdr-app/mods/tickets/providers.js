@@ -6,7 +6,7 @@
 // Ticket: { key, source, id, ref, title, status, closed, rank, priority, project, updated, url }
 //   id is what the person reads ("#123", "repo#12"), ref what the commands need,
 //   rank where its status comes in the tracker's order (the board's columns).
-// Detail: { scope, form, info: [[name, text]], description, comments: [{ author, at, body, replyTo? }],
+// Detail: { scope, form, info: [[name, text]], description, comments: [{ author, at, body, replyTo?, note? }],
 //   events?, attachments?, relations?, subtasks?, watchers?, me?, ticket? } (a tracker without one leaves it out)
 //   subtasks: [{ to, title, url }]; ticket: the list's fields of it (title, status, closed, priority, project, updated),
 //   for a ticket opened from a link that the list does not hold
@@ -143,7 +143,8 @@ export const PROVIDERS = {
         form,
         info: info.filter(([, text]) => text),
         description: i.description || "",
-        comments: (i.journals || []).filter((j) => j.notes).map((j) => ({ author: j.user?.name || "", at: j.created_on, ...replyOf(j.notes) })),
+        // note: its number among the journals, for a quote's "#note-3".
+        comments: (i.journals || []).flatMap((j, n) => (j.notes ? [{ author: j.user?.name || "", at: j.created_on, note: n + 1, ...replyOf(j.notes) }] : [])),
         events: (i.journals || []).filter((j) => j.details?.length).map((j) => ({ author: j.user?.name || "", at: j.created_on, text: changes(j.details, i) })),
         attachments: (i.attachments || []).map((a) => ({
           id: a.id, name: a.filename, size: a.filesize, author: a.author?.name || "", at: a.created_on, description: a.description || "",
@@ -236,6 +237,13 @@ export function replyOf(notes) {
   const text = notes.replace(/\r\n/g, "\n");
   const m = /^(.+?) wrote(?: in #note-\d+)?:\n(?:>.*(?:\n|$))+/.exec(text);
   return m ? { body: text.slice(m[0].length).trim(), replyTo: m[1] } : { body: notes };
+}
+
+/** Comment `c` quoted for a reply, as Redmine's own Quote does: "Ann wrote in #note-3:" (without "in #note-N" when it
+ *  has no number), its lines after "> ", then a blank line; replyOf() reads it back. */
+export function quoteOf(c) {
+  const lines = c.body.replace(/\r\n/g, "\n").trim().split("\n").map((l) => (l ? `> ${l}` : ">"));
+  return `${c.author} wrote${c.note ? ` in #note-${c.note}` : ""}:\n${lines.join("\n")}\n\n`;
 }
 
 // What a journal's details name: Redmine's attribute, and how to read its ids where the issue knows them.

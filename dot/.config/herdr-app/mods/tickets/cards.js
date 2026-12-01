@@ -2,6 +2,7 @@
 // "No home yet", my Redmine tickets In Progress that claim no clone (work.js). A click opens
 // one in the Tickets side panel (shared "tickets.open", then tickets.open: main.js). The block sizes itself
 // to its rows, 0px when there are none.
+// It also tells when a sanity run ends (a toast that opens the ticket: ended()).
 // The block is always in the layout, so it also probes stale machines through shared "machines.reports" as the
 // Machines mod does (probe.py from mods/machines; the ticket machines, main.js hosts(): the laptop, which only this
 // block probes, and shared "machines.hosts"), merges the reports
@@ -13,8 +14,8 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, exec, panes, readTextFile, run, setShared, settings, shared, spaces, theme } from "herdr";
-import { merge, ticketSpaces } from "./work.js";
+import { appHome, exec, notify, panes, readTextFile, run, setShared, settings, shared, spaces, theme } from "herdr";
+import { keyOf, merge, sanityEnded, ticketSpaces } from "./work.js";
 
 export const OPEN = "tickets.open"; // { key, at }: the ticket a card asked the side panel to show
 const SETTLE_MS = 80; // as leo-tabs: a mod shown by a layout change hears commands once drawn
@@ -88,8 +89,35 @@ export class CardsView {
     const sig = Object.entries(reports).map(([host, e]) => `${host}@${e?.at}`).join();
     if (sig === this.merged) return;
     this.merged = sig;
+    this.ended(reports);
     const next = merge(shared(WORK), reports);
     if (JSON.stringify(next) !== JSON.stringify(shared(WORK) ?? null)) setShared(WORK, next);
+  }
+
+  /** A toast for each sanity run that ended since the last report of its machine (whoever probed it): its result,
+   *  where, and the ticket of its clone (claimed, else last on), which a click opens (leo-tabs.open-ticket-<id>). Runs
+   *  that ended before this window saw them running are not told. */
+  ended(reports) {
+    const first = !this.reports;
+    this.reports ||= {};
+    for (const [host, e] of Object.entries(reports)) {
+      if (!e?.report || e.error) continue;
+      const before = this.reports[host];
+      this.reports[host] = e.report;
+      if (first || !before) continue;
+      const work = /** @type {any} */ (shared(WORK)) || {}, source = this.source();
+      for (const { path, sanity } of sanityEnded(before, e.report)) {
+        const key = keyOf(host, path), id = work.claims?.[key] ?? work.last?.[key] ?? null;
+        const title = id && (source && this.tickets.results[source.name]?.value || []).find((x) => String(x.ref) === id)?.title;
+        const failed = sanity.failed?.length || 0, done = sanity.state === "done";
+        notify({
+          title: `Sanity ${failed ? `${failed} failed` : done ? "passed" : "stopped"}: ${sanity.name}`,
+          body: [this.tickets.where(host, path), id && `#${id}${title ? ` ${title}` : ""}`].filter(Boolean).join(" · "),
+          level: failed ? "error" : done ? "success" : "warning",
+          ...(id && { action: { name: `leo-tabs.open-ticket-${id}` } }),
+        });
+      }
+    }
   }
 
   /** The Redmine source this window can run. */
