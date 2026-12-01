@@ -25,6 +25,11 @@ test("isAndromedaRun matches commands that run build.py or sanity.py", () => {
   for (const command of notRuns) assert.ok(!isAndromedaRun(command), command);
 });
 
+test("isAndromedaRun skips a heredoc's text", () => {
+  assert.ok(!isAndromedaRun("cat > README.md <<'EOF'\nbuild.py -p rom/prj/docs/pwp\nEOF"));
+  assert.ok(isAndromedaRun("cat > a <<EOF\nx\nEOF\npython3 build.py"));
+});
+
 test("is_andromeda_run in .zsh_work follows the same rule", () => {
   const script = `autoload -Uz add-zsh-hook; source ${zshWork}; for c in "$@"; do is_andromeda_run "$c" && print 1 || print 0; done`;
   const all = [...runs, ...notRuns];

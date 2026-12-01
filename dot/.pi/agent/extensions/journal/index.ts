@@ -11,11 +11,16 @@ const TAIL_LINES = 20;
 // shortcut: long lines (compiler commands) are cut to keep the journal small; raise if the cut hides results.
 const TAIL_LINE_CHARS = 300;
 
-// A command that runs build.py or sanity.py, not one that reads or edits them (same rule as is_andromeda_run in .zsh_work).
+// A heredoc's body: text (a file being written, a script fed to python), not commands.
+const HEREDOC = /<<-?\s*(['"]?)([A-Za-z_]\w*)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g;
+
+// A command that runs build.py or sanity.py, not one that reads or edits them (same rule as is_andromeda_run in
+// .zsh_work, which leaves heredocs alone: typed commands rarely have one). The Herdr app's tickets/work.js isRun() copies it.
 export function isAndromedaRun(command: string): boolean {
+  const c = command.replace(HEREDOC, "");
   return (
-    /(^|[;&|(\n]\s*)(\S*\/)?(build|sanity)\.py(\s|[;&|)]|$)/.test(command) ||
-    /(^|\s|\/)python[0-9.]*\s+(-\S*\s+)*(\S*\/)?(build|sanity)\.py(\s|[;&|)]|$)/.test(command)
+    /(^|[;&|(\n]\s*)(\S*\/)?(build|sanity)\.py(\s|[;&|)]|$)/.test(c) ||
+    /(^|\s|\/)python[0-9.]*\s+(-\S*\s+)*(\S*\/)?(build|sanity)\.py(\s|[;&|)]|$)/.test(c)
   );
 }
 
