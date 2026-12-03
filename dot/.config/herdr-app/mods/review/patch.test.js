@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildRows, commentSpan, firstShown, gapsOf, hashText, hunkSpan, linesOf, parsePatch, splitRows, stackItems } from "./patch.js";
+import { buildRows, commentSpan, findHits, firstShown, gapsOf, hashText, hunkSpan, lineInView, linesOf, parsePatch, splitRows, stackItems, yShowing } from "./patch.js";
 
 const DIFF = [
   "diff --git a/x.c b/x.c",
@@ -96,4 +96,31 @@ test("stacked items: extras on top and under their line; the first shown at a sc
   assert.equal(firstShown(tops, 70), 3);
   assert.equal(firstShown(tops, 500), 4);
   assert.equal(firstShown([], 10), 0);
+});
+
+test("cursor: kept on screen, and the scroll that shows it", () => {
+  // tops: card 0, line0 30, line1 50, card 70, line2 120 (to 140)
+  const stack = stackItems(3, 20, [{ h: 30 }], new Map([[1, [{ h: 50 }]]]));
+  assert.equal(lineInView(stack, 1, 0, 100), 1);
+  assert.equal(lineInView(stack, 0, 40, 100), 1); // scrolled past: the next line down
+  assert.equal(lineInView(stack, 2, 0, 100), 1); // below: the last line shown whole
+  assert.equal(lineInView(stack, 2, 300, 100), 2); // none shown: stays
+  assert.equal(yShowing(stack, 2, 0, 100), 40);
+  assert.equal(yShowing(stack, 0, 40, 100), 30);
+  assert.equal(yShowing(stack, 1, 0, 100), 0);
+});
+
+test("search hits: every one per line, smart case, code lines only", () => {
+  const rows = [
+    { kind: "hunk", text: "foo()" },
+    { kind: "same", text: "foo = Foo(foo)" },
+    { kind: "del", text: "bar" },
+    { kind: "add", text: "FOO" },
+    { kind: "gap", text: "" },
+  ];
+  assert.deepEqual(findHits(rows, "foo"), [
+    { row: 1, start: 0, end: 3 }, { row: 1, start: 6, end: 9 }, { row: 1, start: 10, end: 13 }, { row: 3, start: 0, end: 3 },
+  ]);
+  assert.deepEqual(findHits(rows, "Foo"), [{ row: 1, start: 6, end: 9 }]);
+  assert.deepEqual(findHits(rows, ""), []);
 });

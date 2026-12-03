@@ -101,13 +101,20 @@ export function palette(t) {
     tint: { add: mix(t.background, t.ansi2, 0.14), del: mix(t.background, t.ansi1, 0.14) },
     mark: { add: mix(t.background, t.ansi2, 0.36), del: mix(t.background, t.ansi1, 0.36) },
     selected: mix(t.background, t.accent, 0.28),
+    hit: mix(t.background, t.ansi3, 0.45), // a search match
+    // The cursor's line, over its own tint.
+    here: { add: mix(mix(t.background, t.ansi2, 0.14), t.accent, 0.16), del: mix(mix(t.background, t.ansi1, 0.14), t.accent, 0.16), same: mix(t.background, t.accent, 0.16) },
     font: settings().font_family || "JetBrains Mono",
   };
 }
 
-function code(p, view, index, x) {
+function code(p, view, index, marks) {
   const row = view.rows[index];
-  const spans = markSpans(view.spans[index], view.marks[index]);
+  const x = marks.x;
+  let spans = markSpans(view.spans[index], view.marks[index]);
+  // Search matches cut the spans again: `hit` over the changed words' `mark`.
+  const found = marks.found?.(index);
+  if (found) spans = markSpans(spans.map((span) => ({ ...span, word: span.mark })), found).map((span) => ({ ...span, hit: span.mark, mark: span.word }));
   const text = h_flex()
     .absolute()
     .top(0)
@@ -120,6 +127,7 @@ function code(p, view, index, x) {
           .flex_none()
           .when(Boolean(span.kind && p.syntax[span.kind]), (el) => el.text_color(p.syntax[span.kind]))
           .when(span.mark, (el) => el.bg(p.mark[row.kind]))
+          .when(Boolean(span.hit), (el) => el.bg(p.hit))
           .child(span.text.replace(/\t/g, "    ") || " "),
       ),
     );
@@ -131,24 +139,25 @@ function number(p, value) {
 }
 
 /** A fold or a hunk header: across the whole width. */
-function across(p, view, index, foldable) {
+function across(p, view, index, foldable, here) {
   const row = view.rows[index];
   const t = p.t;
   if (row.kind === "hunk")
-    return h_flex().w_full().h(ROW).flex_none().bg(t.raised).text_color(t.dim).pl(MARKER + 8).text_size(11).child(row.text ? `@@ ${row.text}` : "@@");
+    return h_flex().w_full().h(ROW).flex_none().bg(here ? p.here.same : t.raised).text_color(t.dim).pl(MARKER + 8).text_size(11).child(row.text ? `@@ ${row.text}` : "@@");
   const label = `⋯ ${row.count} unchanged line${row.count === 1 ? "" : "s"}${foldable ? " · click to show" : ""}`;
-  return h_flex().w_full().h(ROW).flex_none().bg(t.surface).text_color(t.dim).pl(MARKER + 8).text_size(11).child(label);
+  return h_flex().w_full().h(ROW).flex_none().bg(here ? p.here.same : t.surface).text_color(t.dim).pl(MARKER + 8).text_size(11).child(label);
 }
 
 /**
  * A row of the unified diff.
  * @param {ReturnType<typeof palette>} p
- * @param {{ selected: (index: number) => boolean, commented: (index: number) => boolean, foldable: boolean, x: number, compact: boolean }} marks
+ * @param {{ selected: (index: number) => boolean, commented: (index: number) => boolean, foldable: boolean, x: number, compact: boolean, here?: boolean, found?: (index: number) => number[][]|undefined }} marks
+ *   `here`: the cursor's line. `found`: a row's search matches, [start, end) in its text.
  */
 export function unifiedRow(p, view, index, marks) {
   const row = view.rows[index];
-  if (row.kind === "hunk" || row.kind === "gap") return across(p, view, index, marks.foldable);
-  const bg = marks.selected(index) ? p.selected : p.tint[row.kind];
+  if (row.kind === "hunk" || row.kind === "gap") return across(p, view, index, marks.foldable, marks.here);
+  const bg = marks.selected(index) ? p.selected : marks.here ? p.here[row.kind] : p.tint[row.kind];
   return h_flex()
     .w_full()
     .h(ROW)
@@ -158,18 +167,18 @@ export function unifiedRow(p, view, index, marks) {
     .when(marks.compact, (el) => el.child(number(p, row.kind === "del" ? row.old : row.new)))
     .when(!marks.compact, (el) => el.child(number(p, row.old)).child(number(p, row.new)))
     .child(div().w(SIGN).flex_none().text_color(row.kind === "add" ? p.t.ansi2 : row.kind === "del" ? p.t.ansi1 : p.t.dim).child(SIGNS[row.kind]))
-    .child(code(p, view, index, marks.x));
+    .child(code(p, view, index, marks));
 }
 
 /** A row of the side-by-side diff: the pair's left (old) and right (new) halves. */
 export function splitRow(p, view, pair, marks) {
   const { left, right } = pair;
-  if (left !== null && left === right && (view.rows[left].kind === "hunk" || view.rows[left].kind === "gap")) return across(p, view, left, marks.foldable);
+  if (left !== null && left === right && (view.rows[left].kind === "hunk" || view.rows[left].kind === "gap")) return across(p, view, left, marks.foldable, marks.here);
   const half = (index, side) => {
-    if (index === null) return div().flex_1().min_w(0).h(ROW).bg(p.t.surface);
+    if (index === null) return div().flex_1().min_w(0).h(ROW).bg(marks.here ? p.here.same : p.t.surface);
     const row = view.rows[index];
     const kind = row.kind === "same" ? null : row.kind;
-    const bg = marks.selected(index) ? p.selected : kind ? p.tint[kind] : null;
+    const bg = marks.selected(index) ? p.selected : marks.here ? p.here[row.kind] : kind ? p.tint[kind] : null;
     return h_flex()
       .flex_1()
       .min_w(0)
@@ -178,7 +187,7 @@ export function splitRow(p, view, pair, marks) {
       .child(div().w(MARKER).flex_none().text_color(p.t.accent).text_size(10).child(marks.commented(index) ? "●" : ""))
       .child(number(p, side === "old" ? row.old : row.new))
       .child(div().w(SIGN).flex_none().text_color(kind === "add" ? p.t.ansi2 : kind === "del" ? p.t.ansi1 : p.t.dim).child(kind ? SIGNS[kind] : " "))
-      .child(code(p, view, index, marks.x));
+      .child(code(p, view, index, marks));
   };
   return h_flex()
     .w_full()

@@ -199,6 +199,44 @@ export function stackItems(count, line, top, after) {
   return { items, tops, total };
 }
 
+/**
+ * The cursor's line kept on screen (stackItems' `stack`, scroll `y`, `height` px in view): itself
+ * when it is shown whole, else the nearest line that is.
+ */
+export function lineInView(stack, cursor, y, height) {
+  const shown = (i) => stack.tops[i] >= y && stack.tops[i] + stack.items[i].h <= y + height;
+  const at = stack.items.findIndex((item) => item.line === cursor);
+  if (at < 0 || shown(at)) return cursor;
+  const by = stack.tops[at] < y ? 1 : -1;
+  for (let i = at; i >= 0 && i < stack.items.length; i += by) if (stack.items[i].line !== undefined && shown(i)) return stack.items[i].line;
+  return cursor;
+}
+
+/** Scroll `y` moved just enough to show the cursor's line whole. */
+export function yShowing(stack, cursor, y, height) {
+  const at = stack.items.findIndex((item) => item.line === cursor);
+  if (at < 0) return y;
+  const top = stack.tops[at];
+  return top < y ? top : top + stack.items[at].h > y + height ? top + stack.items[at].h - height : y;
+}
+
+/**
+ * Where `query` is in the diff's lines, in order: [{ row, start, end }] (offsets in the row's text).
+ * Smart case, as Neovim's: a capital in the query makes it exact, else case is ignored.
+ */
+export function findHits(rows, query) {
+  if (!query) return [];
+  const exact = query !== query.toLowerCase();
+  const needle = exact ? query : query.toLowerCase();
+  const hits = [];
+  rows.forEach((row, index) => {
+    if (row.kind !== "add" && row.kind !== "del" && row.kind !== "same") return;
+    const text = exact ? row.text : row.text.toLowerCase();
+    for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) hits.push({ row: index, start: at, end: at + needle.length });
+  });
+  return hits;
+}
+
 /** The first item still on screen at scroll `y`: the last whose top is at or above it. */
 export function firstShown(tops, y) {
   let lo = 0, hi = tops.length - 1;

@@ -1,4 +1,4 @@
-// The changed files, from git's -z outputs, and the review comments as one message.
+// The changed files, from git's -z outputs, the base branches to pick from, and the review comments as one message.
 // Plain JS, no Herdr imports: node runs its tests.
 
 /**
@@ -35,6 +35,33 @@ export function parseFiles(nameStatus, numstat, untracked) {
   for (const path of untracked.split("\0").filter(Boolean)) files.push({ path, old: path, status: "A", add: 0, del: 0, binary: false, fresh: true });
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { files: files.slice(0, MAX_FILES), limited: files.length > MAX_FILES };
+}
+
+/**
+ * Base branch names from `for-each-ref --format=%(refname:short)\t%(upstream:short)\t%(upstream:track)\t%(symref)`.
+ * A local branch level with or behind its upstream is left out: the upstream (listed too) is the
+ * up-to-date base, and a stale local one makes the branch diff take in others' commits.
+ * Symbolic refs (origin/HEAD, short name "origin") are left out.
+ */
+export function baseNames(out) {
+  const names = [];
+  for (const line of out.split("\n")) {
+    const [name, upstream, track, symref] = line.split("\t");
+    if (!name || symref) continue;
+    if (upstream && (track === "" || /^\[behind \d+\]$/.test(track))) continue;
+    names.push(name);
+  }
+  return names;
+}
+
+/**
+ * The base with the fewest commits on HEAD since they parted, then the fewest on the base; null for none.
+ * @param {{ name: string, ahead: number, behind: number }[]} counts `rev-list --left-right --count <name>...HEAD`.
+ */
+export function nearestBase(counts) {
+  const usable = counts.filter((c) => Number.isFinite(c.ahead) && Number.isFinite(c.behind));
+  usable.sort((a, b) => a.ahead - b.ahead || a.behind - b.behind);
+  return usable[0]?.name ?? null;
 }
 
 /**

@@ -1,6 +1,31 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { commentMessage, parseFiles } from "./files.js";
+import { baseNames, commentMessage, nearestBase, parseFiles } from "./files.js";
+
+test("nearest base: fewest commits since parting, then fewest on the base", () => {
+  assert.equal(nearestBase([
+    { name: "origin/to5/master", ahead: 10754, behind: 3205 },
+    { name: "origin/to4/master", ahead: 4, behind: 2 },
+    { name: "origin/master", ahead: 4, behind: 953 },
+    { name: "origin/bad", ahead: NaN, behind: NaN },
+  ]), "origin/to4/master");
+  assert.equal(nearestBase([]), null);
+});
+
+test("base names: stale local twins and symbolic refs left out", () => {
+  const out = [
+    "feature\torigin/feature\t",
+    "origin/to4/master\t\t\t",
+    "to4/master\torigin/to4/master\t[behind 2]\t",
+    "mine\torigin/mine\t[ahead 1]\t",
+    "both\torigin/both\t[ahead 1, behind 2]\t",
+    "old\torigin/old\t[gone]\t",
+    "local\t\t\t",
+    "origin\t\t\trefs/remotes/origin/to5/master",
+    "",
+  ].join("\n");
+  assert.deepEqual(baseNames(out), ["origin/to4/master", "mine", "both", "old", "local"]);
+});
 
 test("files from name-status, numstat and untracked, renames included", () => {
   const nameStatus = ["M", "src/a.c", "R087", "old/b.c", "new/b.c", "D", "gone.txt", "A", "img.png", ""].join("\0");

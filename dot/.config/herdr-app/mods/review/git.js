@@ -2,8 +2,8 @@
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):
 // the folder watch would see it, and every refresh would start the next one.
 
-import { exec, focused, panes, readTextFile, spaces } from "herdr";
-import { parseFiles } from "./files.js";
+import { exec, focused, panes, readTextFile, setShared, shared, spaces } from "herdr";
+import { baseNames, nearestBase, parseFiles } from "./files.js";
 import { linesOf } from "./patch.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
@@ -11,8 +11,32 @@ const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "-M"];
 export const MAX_TEXT = 400000; // characters of a whole file to highlight; past this, the hunks alone
 
-/** Where the focused pane is: its folder and machine. */
+const PINS = "review:pins"; // { [space id]: { root, on } }: the repo picked for a space
+
+/** What the review shows: the repo picked for the active space, else where the focused pane is. */
 export function location() {
+  const space = spaces().find((s) => s.active);
+  const pin = space ? shared(PINS)?.[space.id] : null;
+  return pin ? { cwd: pin.root, on: pin.on ?? null, pinned: true } : focusLocation();
+}
+
+/** The repo `root` on `on` picked for the active space; null: follow the focused pane again. */
+export function pinRepo(root, on) {
+  const space = spaces().find((s) => s.active);
+  if (!space) return;
+  const pins = { ...(shared(PINS) || {}) };
+  if (root) pins[space.id] = { root, on };
+  else delete pins[space.id];
+  setShared(PINS, pins);
+}
+
+/** The active space's folder, or null. */
+export function spaceFolder() {
+  return spaces().find((s) => s.active)?.folder || null;
+}
+
+/** Where the focused pane is: its folder and machine. */
+export function focusLocation() {
   const space = spaces().find((s) => s.active);
   const f = focused();
   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
@@ -37,19 +61,48 @@ export async function findRepo(cwd, on) {
   return repo;
 }
 
-/** The base branch a branch review compares with: origin's default, else main or master. */
+/**
+ * The base branch a branch review compares with: the nearest of origin's main lines (`main`,
+ * `master`, `<line>/master`), the fewest commits since they parted; else main or master.
+ * A repo with several release lines (to4/master, to5/master) gets the one the branch left.
+ */
 export async function defaultBase(repo) {
-  const head = await exec("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd: repo.root, on: repo.on });
-  if (head.code === 0 && head.stdout.trim()) return head.stdout.trim();
+  const refs = await git(repo, ["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin"]);
+  const lines = refs.split("\n").filter((name) => /^origin\/(.+\/)?(main|master)$/.test(name));
+  const counts = await Promise.all(lines.map(async (name) => {
+    const out = await exec("git", ["rev-list", "--left-right", "--count", `${name}...HEAD`], { cwd: repo.root, on: repo.on });
+    const [behind, ahead] = out.stdout.trim().split(/\s+/).map(Number);
+    return out.code === 0 ? { name, ahead, behind } : null;
+  }));
+  const best = nearestBase(counts.filter(Boolean));
+  if (best) return best;
   for (const name of ["origin/main", "origin/master", "main", "master"])
     if ((await exec("git", ["rev-parse", "--verify", "--quiet", name], { cwd: repo.root, on: repo.on })).code === 0) return name;
   return "main";
 }
 
+/**
+ * A saved base that is a local branch level with or behind its upstream gives way to the upstream:
+ * the stale local one makes the branch diff take in commits the branch has from the upstream.
+ */
+export async function freshBase(repo, base) {
+  const up = await exec("git", ["rev-parse", "--abbrev-ref", `${base}@{upstream}`], { cwd: repo.root, on: repo.on });
+  if (up.code !== 0 || !up.stdout.trim()) return base;
+  const behind = await exec("git", ["merge-base", "--is-ancestor", base, up.stdout.trim()], { cwd: repo.root, on: repo.on });
+  return behind.code === 0 ? up.stdout.trim() : base;
+}
+
+/** The git repos in each of `dirs` and their folders one level down, on `on`, sorted. */
+export async function reposIn(dirs, on) {
+  const script = 'for d in "$@"; do for r in "$d" "$d"/*/; do [ -e "$r/.git" ] && printf "%s\\n" "${r%/}"; done; done | sort -u';
+  const out = await exec("sh", ["-c", script, "sh", ...dirs], { on, timeout: 20000 });
+  return out.stdout.split("\n").filter(Boolean);
+}
+
 /** Branches to pick a base from, most recent first. */
 export async function branches(repo) {
-  const out = await git(repo, ["for-each-ref", "--sort=-committerdate", "--count=40", "--format=%(refname:short)", "refs/heads", "refs/remotes"]);
-  return out.split("\n").filter((name) => name && !name.endsWith("/HEAD"));
+  const format = "--format=%(refname:short)%09%(upstream:short)%09%(upstream:track)%09%(symref)";
+  return baseNames(await git(repo, ["for-each-ref", "--sort=-committerdate", "--count=40", format, "refs/heads", "refs/remotes"]));
 }
 
 /**

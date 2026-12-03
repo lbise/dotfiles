@@ -14,8 +14,8 @@ import { Dialog } from "./dialog.js";
 import { CHAR, ROW, layoutView, makeView, palette, sideways, splitRow, unifiedRow } from "./diffview.js";
 import { commentMessage } from "./files.js";
 import { openInNvim } from "./nvim.js";
-import { EXPAND, commentSpan, firstShown, hunkSpan, stackItems } from "./patch.js";
-import { branches, changedFiles, commitAll, compareFrom, defaultBase, fileDiff, findRepo, location } from "./git.js";
+import { EXPAND, commentSpan, findHits, firstShown, hunkSpan, lineInView, stackItems, yShowing } from "./patch.js";
+import { branches, changedFiles, commitAll, compareFrom, defaultBase, freshBase, fileDiff, findRepo, focusLocation, location, pinRepo, reposIn, spaceFolder } from "./git.js";
 
 const POLL = 10000;
 const SPLIT_MIN = 600; // design px of diff below which side by side is unified
@@ -27,8 +27,9 @@ const DEFAULTS = { mode: "changes", base: null, open: null, split: false, viewed
 const SIGN = { add: "+", del: "-", same: " " };
 // The keys, as `?` lists them under the panel (key_down has them).
 const HELP = [
-  "j/k file", "n/p hunk", "↑↓ space ctrl-d/u g/G scroll", "h/l sideways", "c comment hunk", "C comment file",
-  "S submit", "a ask", "v viewed", "u next unviewed", "b changes/branch", "B base", "s split", "f full file",
+  "tab ctrl-h/l list/diff", "list: j/k ↑↓ file, space/v viewed, g/G first/last, enter/l diff",
+  "diff: j/k ↑↓ line, enter comment there, v/V select lines (enter comments), space g/G scroll", "ctrl-d/u half page, ctrl-f/b page, ctrl-e/y line (both)", "/ search, n/N match (n/p hunk without one)", "h/l sideways", "c comment hunk/selection", "C comment file",
+  "S submit", "a ask", "u next unviewed", "b changes/branch", "B base", "R repo", "s split", "f full file",
   "i commit", "o nvim", "y copy path", "r refresh", "m maximize", "q close", "? keys",
 ];
 
@@ -66,7 +67,13 @@ export default class Review extends View {
       return;
     }
     this.handle = cx.focus_handle();
-    this.baseScroll = ScrollHandle.new();
+    this.pickScroll = ScrollHandle.new();
+    this.filesScroll = ScrollHandle.new();
+    this.zone = "diff"; // where the keys go: "files" (the list) or "diff"
+    // The diff's cursor: a line (a row's index, or a side-by-side pair's), kept on screen when drawn;
+    // `follow`: the view scrolls to it instead. `cursorSplit`: the kind of line it counts.
+    // `visual`: the line v was pressed on, the selection running from it to the cursor.
+    Object.assign(this, { cursor: 0, cursorSplit: null, follow: false, visual: null });
     this.help = false; // the key list shows under the panel
     this.panelWidth = 0; // design px
     this.compose = null; // the open comment box: { path, whole, editing: a comment's id or null }
@@ -87,8 +94,13 @@ export default class Review extends View {
     this.note = TextareaState.new({ placeholder: "Leave a comment…", rows: 4 });
     // Enter adds; shift-enter is the textarea's own new line.
     this.note.on("submit", (e, cx) => { if (!e?.shift) this.addComment(cx); });
-    // Which box has the keyboard: "note", "commit" or null.
-    for (const [name, state] of [["commit", this.commitInput], ["note", this.note]]) {
+    // `/`: the search box over the diff, as Neovim's; matches highlighted until it closes.
+    this.findInput = InputState.new({ placeholder: "Search this file" });
+    this.findInput.on("change", (_e, cx) => { this.query = this.findInput.value(); this.jumpHit(0); cx.notify(); });
+    this.findInput.on("submit", (_e, cx) => { this.zone = "diff"; this.handle.focus(); cx.notify(); });
+    Object.assign(this, { searching: false, query: "", found: null, hitAt: -1, findFrom: 0, hitX: null });
+    // Which box has the keyboard: "note", "commit", "find" or null.
+    for (const [name, state] of [["commit", this.commitInput], ["note", this.note], ["find", this.findInput]]) {
       state.on("focus", (_e, cx) => { this.typing = name; cx.notify(); });
       state.on("blur", (_e, cx) => { if (this.typing === name) this.typing = null; cx.notify(); });
     }
@@ -167,8 +179,9 @@ export default class Review extends View {
         }
         this.repo = repo;
         let st = this.store();
-        if (st.mode === "branch" && !st.base) {
-          this.save({ base: await defaultBase(repo) });
+        if (st.mode === "branch") {
+          const base = st.base ? await freshBase(repo, st.base) : await defaultBase(repo);
+          if (base !== st.base) this.save({ base });
           st = this.store();
         }
         const from = await compareFrom(repo, st.mode, st.base);
@@ -215,6 +228,7 @@ export default class Review extends View {
         if (old) this.leaveSpot(old.path);
         this.sel = null;
         this.hunk = -1;
+        Object.assign(this, { cursor: 0, cursorSplit: null, follow: false, visual: null });
         ({ x: this.x, y: this.y } = this.spots.get(`${this.key()}|${path}`) || { x: 0, y: 0 });
       }
       this.view = view;
@@ -230,6 +244,8 @@ export default class Review extends View {
 
   open(path, cx) {
     this.save({ open: path });
+    const at = this.files.findIndex((f) => f.path === path);
+    if (at >= 0) this.filesScroll.scroll_to_item(at);
     this.show(path, cx);
   }
 
@@ -261,28 +277,66 @@ export default class Review extends View {
     this.refresh(cx);
   }
 
-  pickBase(cx) {
+  /**
+   * The list under the header: `items` ({ key, label }) from `load`, the `current` one marked;
+   * a click or Enter on one runs `take`. A second call closes it.
+   */
+  openPicker(cx, empty, current, load, take) {
     if (this.picking) { this.picking = null; cx.notify(); return; }
-    if (!this.repo || this.store().mode !== "branch") return;
-    this.picking = [];
+    const picking = (this.picking = { items: [], empty, current, take });
+    this.pickAt = 0;
     cx.spawn(async (cx) => {
       try {
-        this.picking = await branches(this.repo);
-        this.pickAt = Math.max(0, this.picking.indexOf(this.store().base));
-        this.baseScroll.scroll_to_item(this.pickAt);
-      } catch (e) { this.picking = null; this.problem = String(e.message || e); }
+        const items = await load();
+        if (this.picking !== picking) return;
+        picking.items = items;
+        this.pickAt = Math.max(0, items.findIndex((item) => item.key === current));
+        this.pickScroll.scroll_to_item(this.pickAt);
+      } catch (e) {
+        if (this.picking === picking) this.picking = null;
+        this.problem = String(e.message || e);
+      }
       cx.notify();
     });
   }
 
-  /** j/k (arrows) through the base list, Enter takes one, Esc closes it (key_down). */
+  pickBase(cx) {
+    if (!this.picking && (!this.repo || this.store().mode !== "branch")) return;
+    this.openPicker(cx, "Loading branches…", this.store().base,
+      async () => (await branches(this.repo)).map((name) => ({ key: name, label: name })),
+      (item, cx) => this.setBase(item.key, cx));
+  }
+
+  /**
+   * The repo to review: the focused pane's (follow focus), or one picked for this space among the
+   * repos in the space's folder, beside the focused one, and beside the picked one (one level down).
+   */
+  pickRepo(cx) {
+    const here = focusLocation();
+    const pinned = location().pinned ? this.repo?.root ?? null : null;
+    const parent = (root) => root.replace(/\/[^/]+$/, "") || "/";
+    const tilde = (path) => path.replace(/^\/home\/[^/]+(?=\/|$)/, "~");
+    this.openPicker(cx, "Looking for repos…", pinned ?? "", async () => {
+      const auto = here.cwd ? await findRepo(here.cwd, here.on) : null;
+      const dirs = [...new Set([spaceFolder(), auto && parent(auto.root), pinned && parent(pinned)].filter(Boolean))];
+      const roots = dirs.length ? await reposIn(dirs, here.on) : [];
+      return [{ key: "", label: auto ? `Follow focus (${tilde(auto.root)})` : "Follow focus" }, ...roots.map((root) => ({ key: root, label: tilde(root) }))];
+    }, (item, cx) => {
+      this.picking = null;
+      pinRepo(item.key || null, here.on);
+      this.view = null;
+      this.refresh(cx);
+    });
+  }
+
+  /** j/k (arrows) through the open list, Enter takes one, Esc closes it (key_down). */
   pickKey(name) {
-    const list = this.picking;
+    const list = this.picking.items;
     if (!list.length) return false;
     const by = { j: 1, down: 1, k: -1, up: -1 }[name];
     if (by) {
       this.pickAt = Math.max(0, Math.min(list.length - 1, this.pickAt + by));
-      this.baseScroll.scroll_to_item(this.pickAt);
+      this.pickScroll.scroll_to_item(this.pickAt);
       return true;
     }
     return false;
@@ -337,6 +391,91 @@ export default class Review extends View {
     this.y = Math.max(0, this.y + by);
   }
 
+  /** The rows from where v was pressed to the cursor (side by side, pairs of rows), or null. */
+  visualSpan() {
+    const view = this.view;
+    if (!view || this.visual === null) return null;
+    const split = this.splitShown();
+    const rows = [];
+    const last = (split ? view.pairs.length : view.rows.length) - 1;
+    const ends = [this.visual, this.cursor].map((key) => Math.max(0, Math.min(last, key)));
+    for (let key = Math.min(...ends); key <= Math.max(...ends); key++) {
+      if (!split) rows.push(key);
+      else if (view.pairs[key]) rows.push(view.pairs[key].left, view.pairs[key].right);
+    }
+    const kept = rows.filter((index) => index !== null && view.rows[index]);
+    return kept.length ? [Math.min(...kept), Math.max(...kept)] : null;
+  }
+
+  /** v, then Enter (or c): the comment box under the selected lines. */
+  commentVisual(cx) {
+    const span = this.visualSpan();
+    this.visual = null;
+    if (!span) return;
+    this.sel = { anchor: span[0], head: span[1] };
+    this.compose = { path: this.view.path, whole: false, editing: null };
+    this.note.set_value("");
+    this.focusNote(cx);
+  }
+
+  // ---- search: `/` opens the box, typing jumps to the first match from the cursor, Enter gives
+  // the keys back to the diff, n/N go through the matches (wrapping), Esc closes it.
+
+  openSearch() {
+    Object.assign(this, { searching: true, zone: "diff", findFrom: this.cursor, hitAt: -1 });
+    this.findInput.focus();
+  }
+
+  closeSearch() {
+    Object.assign(this, { searching: false, query: "", found: null, hitAt: -1 });
+    this.findInput.set_value("");
+    this.handle.focus();
+  }
+
+  /** The open file's matches, worked out again when its rows or the query change. */
+  hits() {
+    const view = this.view;
+    if (!view || !this.query) return [];
+    if (this.found?.rows !== view.rows || this.found.query !== this.query) {
+      const list = findHits(view.rows, this.query);
+      const byRow = new Map();
+      for (const hit of list) byRow.set(hit.row, [...(byRow.get(hit.row) || []), [hit.start, hit.end]]);
+      this.found = { rows: view.rows, query: this.query, list, byRow };
+      this.hitAt = -1;
+    }
+    return this.found.list;
+  }
+
+  /** The cursor to a match: `by` 0 the first from where `/` was pressed, 1 the next, -1 the one before. */
+  jumpHit(by) {
+    const hits = this.hits();
+    if (!hits.length) return;
+    const split = this.splitShown();
+    const keys = hits.map((hit) => (split ? this.view.pairOf[hit.row] : hit.row));
+    const on = this.hitAt >= 0 && keys[this.hitAt] === this.cursor; // still on the last one
+    let at;
+    if (by === 0) at = keys.findIndex((key) => key >= this.findFrom);
+    else if (by > 0) at = on ? this.hitAt + 1 : keys.findIndex((key) => key > this.cursor);
+    else if (on) at = this.hitAt - 1;
+    else for (at = keys.length - 1; at >= 0 && keys[at] >= this.cursor; at--);
+    if (at < 0 || at >= keys.length) at = by < 0 ? keys.length - 1 : 0;
+    const hit = hits[at];
+    Object.assign(this, { hitAt: at, cursor: keys[at], follow: true });
+    this.hitX = this.view.rows[hit.row].text.slice(0, hit.start).replace(/\t/g, "    ").length * CHAR;
+  }
+
+  /** A page down or up, the cursor along (clamped when drawn). */
+  scrollPage(by) {
+    this.scrollBy(by);
+    this.cursor = Math.max(0, this.cursor + Math.round(by / ROW));
+  }
+
+  /** The cursor `by` lines down (up when negative), the view following it. */
+  moveCursor(by) {
+    this.cursor = Math.max(0, this.cursor + by);
+    this.follow = true;
+  }
+
   jumpHunk(by) {
     const view = this.view;
     if (!view) return;
@@ -347,6 +486,7 @@ export default class Review extends View {
     // Where it was last drawn: comments above push it down. Clamped when drawn.
     const at = this.stack ? this.stack.items.findIndex((item) => item.line === line) : -1;
     this.y = at >= 0 ? this.stack.tops[at] : line * ROW;
+    this.cursor = line;
   }
 
   toggleFull() {
@@ -360,6 +500,7 @@ export default class Review extends View {
     const view = this.view;
     const at = linesOf(this.selectedRows());
     view.folds = folds;
+    this.visual = null; // its lines moved
     layoutView(view);
     const span = at && commentSpan(view.rows, at);
     this.sel = span ? { anchor: span[0], head: span[1] } : null;
@@ -410,6 +551,7 @@ export default class Review extends View {
     const view = this.view;
     const index = this.rowAt(key);
     if (index < 0) return;
+    Object.assign(this, { cursor: key, zone: "diff", visual: null });
     const row = view.rows[index];
     if (row.kind === "gap") {
       if (!view.newLines || view.folds === "all") return;
@@ -579,39 +721,54 @@ export default class Review extends View {
       if (this.compose) { this.closeComposer(cx); cx.stop_propagation(); return; }
       if (this.typing) { this.typing = null; this.handle.focus(); cx.stop_propagation(); cx.notify(); return; }
       if (this.picking) { this.picking = null; cx.stop_propagation(); cx.notify(); }
+      else if (this.visual !== null) { this.visual = null; cx.stop_propagation(); cx.notify(); }
+      else if (this.searching) { this.closeSearch(); cx.stop_propagation(); cx.notify(); }
       else if (this.help) { this.help = false; cx.stop_propagation(); cx.notify(); }
       return;
     }
     if (this.typing || e.modifiers.alt || e.modifiers.platform) return;
     const page = Math.max(ROW, this.height - 2 * ROW);
     if (e.modifiers.control) {
-      const half = { "ctrl-d": page / 2, "ctrl-u": -page / 2 }[e.keystroke];
-      if (half) { this.scrollBy(half); cx.stop_propagation(); cx.notify(); }
+      // ctrl-h/k: the list (left when wide, above when narrow); ctrl-l/j: the diff.
+      const zone = { "ctrl-h": "files", "ctrl-k": "files", "ctrl-l": "diff", "ctrl-j": "diff" }[e.keystroke];
+      // As in Neovim, and from the list too: half a page, a page, a line.
+      const by = { "ctrl-d": page / 2, "ctrl-u": -page / 2, "ctrl-f": page, "ctrl-b": -page, "ctrl-e": ROW, "ctrl-y": -ROW }[e.keystroke];
+      if (zone) this.zone = zone;
+      // The cursor moves with the page (ctrl-e/y: kept on screen when drawn).
+      else if (by) { this.scrollBy(by); if (Math.abs(by) > ROW) this.cursor += Math.round(by / ROW); }
+      else return;
+      cx.stop_propagation();
+      cx.notify();
       return;
     }
     // The character typed, so Shift+c is "C" on every layout; named keys (space, down) by name.
     const name = e.key_char && e.key_char.trim() ? e.key_char : e.key;
     if (this.picking) {
-      if (name === "enter") { const base = this.picking[this.pickAt]; if (base) this.setBase(base, cx); }
+      if (name === "enter") { const item = this.picking.items[this.pickAt]; if (item) this.picking.take(item, cx); }
       else if (!this.pickKey(name)) return;
       cx.stop_propagation();
       cx.notify();
       return;
     }
     const actions = {
-      j: () => this.step(1, cx),
-      k: () => this.step(-1, cx),
-      n: () => this.jumpHunk(1),
+      tab: () => { this.zone = this.zone === "files" ? "diff" : "files"; },
+      j: () => this.moveCursor(1),
+      k: () => this.moveCursor(-1),
+      enter: () => (this.visual !== null ? this.commentVisual(cx) : this.clickRow(this.cursor, cx)),
+      n: () => (this.query ? this.jumpHit(1) : this.jumpHunk(1)),
+      N: () => this.jumpHit(-1),
       p: () => this.jumpHunk(-1),
+      "/": () => this.openSearch(),
       u: () => this.nextUnviewed(cx),
-      v: () => { const file = this.files.find((f) => f.path === this.current()); if (file) this.toggleViewed(file); },
+      v: () => { this.visual = this.visual === null ? this.cursor : null; },
+      V: () => { this.visual = this.visual === null ? this.cursor : null; },
       s: () => this.save({ split: !this.store().split }),
       f: () => this.toggleFull(),
       m: () => this.toggleExpand(),
       r: () => this.refresh(cx, true),
       h: () => { this.x = Math.max(0, this.x - STEP); },
       l: () => { this.x += STEP; }, // clamped when drawn
-      c: () => (this.compose ? this.note.focus() : this.commentHunk(cx)),
+      c: () => (this.visual !== null ? this.commentVisual(cx) : this.compose ? this.note.focus() : this.commentHunk(cx)),
       C: () => { if (this.view) this.commentFile(this.view.path, cx); },
       S: () => this.submitReview(),
       a: () => this.askAbout(null),
@@ -619,17 +776,35 @@ export default class Review extends View {
       o: () => this.openEditor(cx),
       b: () => this.setMode(this.store().mode === "branch" ? "changes" : "branch", cx),
       B: () => this.pickBase(cx),
+      R: () => this.pickRepo(cx),
       i: () => { if (this.store().mode === "changes") this.commitInput.focus(); },
       q: () => { if (this.expandable()) run("leo-tabs.changes"); },
       "?": () => { this.help = !this.help; },
-      down: () => this.scrollBy(ROW),
-      up: () => this.scrollBy(-ROW),
-      space: () => this.scrollBy(e.modifiers.shift ? -page : page),
-      pagedown: () => this.scrollBy(page),
-      pageup: () => this.scrollBy(-page),
-      g: () => { this.y = 0; },
-      G: () => { this.y = Infinity; },
+      down: () => this.moveCursor(1),
+      up: () => this.moveCursor(-1),
+      space: () => this.scrollPage(e.modifiers.shift ? -page : page),
+      pagedown: () => this.scrollPage(page),
+      pageup: () => this.scrollPage(-page),
+      g: () => { this.y = 0; this.cursor = 0; },
+      G: () => { this.y = Infinity; this.cursor = Infinity; },
     };
+    if (this.zone === "files") {
+      const file = (at) => { if (this.files[at]) this.open(this.files[at].path, cx); };
+      const viewed = () => { const f = this.files.find((f) => f.path === this.current()); if (f) this.toggleViewed(f); };
+      Object.assign(actions, {
+        j: () => this.step(1, cx),
+        k: () => this.step(-1, cx),
+        down: () => this.step(1, cx),
+        up: () => this.step(-1, cx),
+        space: viewed,
+        v: viewed,
+        g: () => file(0),
+        G: () => file(this.files.length - 1),
+        enter: () => { this.zone = "diff"; },
+        l: () => { this.zone = "diff"; },
+        h: () => {},
+      });
+    }
     const action = actions[name];
     if (!action) return;
     action();
@@ -654,12 +829,13 @@ export default class Review extends View {
           .min_h(0)
           .items_start()
           .child(v_flex().w(320).h_full().flex_none().border_r(1).border_color(t.border).child(this.fileList(t, true)).child(this.submitBar(t)).when(st.mode === "changes", (el) => el.child(this.commitBox(t))))
-          .child(v_flex().flex_1().min_w(0).h_full().child(this.fileHeader(t)).child(this.diff(t)))
+          .child(v_flex().flex_1().min_w(0).h_full().child(this.fileHeader(t)).child(this.searchBar(t)).child(this.diff(t)))
       : v_flex()
           .flex_1()
           .min_h(0)
           .child(this.fileList(t, false))
           .child(this.fileHeader(t))
+          .child(this.searchBar(t))
           .child(this.diff(t))
           .child(this.submitBar(t))
           .when(st.mode === "changes", (el) => el.child(this.commitBox(t)));
@@ -693,7 +869,7 @@ export default class Review extends View {
       })
       .on_mouse_up("left", () => { this.drag = null; })
       .child(this.header(t))
-      .when(Boolean(this.picking), (el) => el.child(this.basePicker(t)))
+      .when(Boolean(this.picking), (el) => el.child(this.picker(t)))
       .when(Boolean(this.problem || this.notice), (el) =>
         el.child(
           h_flex().px(12).py(4).gap(8).text_size(11).border_b(1).border_color(t.border)
@@ -755,8 +931,8 @@ export default class Review extends View {
       ? segment("branch", h_flex().min_w(0).gap(3).items_center().child(div().min_w(0).truncate().child(`vs ${st.base || "…"}`)).child(icon("chevron-down", 10)))
         .flex_none().max_w(170).cursor_pointer().tooltip("Compare against another branch").on_click((_e, cx) => this.pickBase(cx))
       : segment("branch", "Branch");
-    // One row: the repo and branch are the space's (pane header), the file count is the list's,
-    // and an error shows in the list.
+    // The file count is the list's, and an error shows in the list. Under it, what is reviewed:
+    // the repo and its checked-out branch.
     const narrow = st.split && !this.splitShown();
     const top = h_flex()
       .h(36)
@@ -772,30 +948,44 @@ export default class Review extends View {
       .child(this.button(t, "review-split", icon("split-right"), () => this.save({ split: !st.split }), { on: st.split && !narrow, tip: narrow ? "Split (too narrow here)" : "Split" }))
       .child(this.button(t, "review-refresh", icon("refresh"), (cx) => this.refresh(cx, true), { tip: "Refresh" }))
       .when(this.expandable(), (el) => el.child(this.button(t, "review-max", icon(this.expanded() ? "unzoom" : "zoom"), () => this.toggleExpand(), { tip: this.expanded() ? "Restore" : "Maximize" })));
-    return v_flex().flex_none().border_b(1).border_color(t.border).bg(t.chrome).child(top);
+    const repo = this.repo;
+    // A click (R) picks another repo; a picked one says so, the focused pane's follows focus.
+    const pinned = Boolean(location().pinned);
+    const where = h_flex().id("review-where").h(20).mx(8).px(4).mb(4).gap(4).items_center().rounded(5).text_size(11).text_color(t.muted)
+      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .tooltip(`${repo ? `${repo.root}${repo.on ? ` on ${repo.on}` : ""}` : "No repo"}${pinned ? " (picked for this space)" : " (the focused pane's)"}. Pick another repo (R)`)
+      .on_click((_e, cx) => this.pickRepo(cx))
+      .when(Boolean(repo), (el) => el
+        .child(div().flex_none().child(repo.root.split("/").pop()))
+        .child(div().flex_none().text_color(t.dim).child("·"))
+        .child(div().min_w(0).truncate().text_color(t.foreground).child(repo.branch)))
+      .when(!repo, (el) => el.child(div().flex_none().child("No repo")))
+      .when(pinned, (el) => el.child(div().flex_none().text_color(t.dim).child("· picked")))
+      .child(icon("chevron-down", 10));
+    return v_flex().flex_none().border_b(1).border_color(t.border).bg(t.chrome).child(top).child(where);
   }
 
-  basePicker(t) {
-    const st = this.store();
+  picker(t) {
+    const picking = this.picking;
     return v_flex()
-      .id("review-base-list")
+      .id("review-pick-list")
       .max_h(220)
       .flex_none()
       .overflow_y_scroll()
-      .track_scroll(this.baseScroll)
+      .track_scroll(this.pickScroll)
       .p(4)
       .border_b(1)
       .border_color(t.border)
       .bg(t.surface)
-      .when(!this.picking.length, (el) => el.child(div().p(6).text_color(t.dim).child("Loading branches…")))
+      .when(!picking.items.length, (el) => el.child(div().p(6).text_color(t.dim).child(picking.empty)))
       .children(
-        this.picking.map((name, i) =>
-          div().id(`review-base-${name}`).h(24).px(8).flex().items_center().rounded(5).cursor_pointer().text_size(12)
-            .when(name === st.base, (el) => el.bg(t.selected))
+        picking.items.map((item, i) =>
+          div().id(`review-pick-${i}`).h(24).px(8).flex().items_center().rounded(5).cursor_pointer().text_size(12)
+            .when(item.key === picking.current, (el) => el.bg(t.selected))
             .when(i === this.pickAt, (el) => el.border_1().border_color(t.input))
             .hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => this.setBase(name, cx))
-            .child(name),
+            .on_click((_e, cx) => picking.take(item, cx))
+            .child(item.label),
         ),
       );
   }
@@ -805,11 +995,14 @@ export default class Review extends View {
     const comments = this.store().comments;
     // Draft comments on files no longer changed (e.g. committed): not drawn anywhere else.
     const gone = [...new Set(comments.map((c) => c.path))].filter((p) => !this.files.some((f) => f.path === p));
+    // The keys go to the list: its current row is outlined.
+    const cursor = this.zone === "files" && this.handle.is_focused();
     const list = v_flex()
       .id("review-files")
       .absolute()
       .inset_0()
       .overflow_y_scroll()
+      .track_scroll(this.filesScroll)
       .p(4)
       .children(
         this.files.map((f) => {
@@ -827,9 +1020,10 @@ export default class Review extends View {
             .items_center()
             .rounded(6)
             .cursor_pointer()
+            .when(cursor && current === f.path, (el) => el.border_1().border_color(t.input))
             .when(current === f.path, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => this.open(f.path, cx))
+            .on_click((_e, cx) => { this.zone = "files"; this.open(f.path, cx); })
             .child(
               div().id(`review-seen-${f.path}`).size(14).flex_none().flex().items_center().justify_center().rounded(3).border_1()
                 .border_color(seen ? t.accent : t.border)
@@ -898,6 +1092,7 @@ export default class Review extends View {
         .child(div().flex_none().max_w(220).truncate().child(file.path.split("/").pop())))
       .child(this.button(t, "review-copy-path", icon("copy", 12), (cx) => this.copyPath(cx), { tip: "Copy path" }))
       .when(file.status !== "D", (el) => el.child(this.button(t, "review-nvim", icon("nvim", 12), (cx) => this.openEditor(cx), { tip: "Open in Neovim" })))
+      .child(this.button(t, "review-search", icon("search", 12), () => this.openSearch(), { on: this.searching, tip: "Search this file (/)" }))
       .child(this.button(t, "review-prev-hunk", icon("arrow-up", 12), () => this.jumpHunk(-1), { tip: "Previous change" }))
       .child(this.button(t, "review-next-hunk", icon("arrow-down", 12), () => this.jumpHunk(1), { tip: "Next change" }))
       .when(Boolean(view.newLines), (el) => el.child(this.button(t, "review-full", "Full file", () => this.toggleFull(), { on: view.folds === "all" })))
@@ -951,25 +1146,47 @@ export default class Review extends View {
     const p = palette(t);
     const zoom = settings().zoom || 1;
     const across = sideways(view, this.width, split, !this.wide);
+    // A match jumped to: the text slides sideways to show it.
+    if (this.hitX !== null) {
+      if (this.hitX < this.x || this.hitX > this.x + across.room - 4 * CHAR) this.x = this.hitX - across.room / 3;
+      this.hitX = null;
+    }
     this.x = Math.max(0, Math.min(this.x, across.max));
-    const [a, b] = range || [-1, -2];
+    let shade = range; // the comment box's lines, else v's (once the cursor is placed)
     const marks = {
-      selected: (index) => index >= a && index <= b,
+      selected: (index) => Boolean(shade) && index >= shade[0] && index <= shade[1],
       commented: (index) => notes.some((c) => spans.get(c.id) && index >= spans.get(c.id)[0] && index <= spans.get(c.id)[1]),
       foldable: Boolean(view.newLines),
       x: this.x,
       compact: !this.wide,
+      found: this.hits().length ? (index) => this.found.byRow.get(index) : undefined,
     };
     const count = split ? view.pairs.length : view.rows.length;
     const stack = (this.stack = stackItems(count, ROW, top, after));
     const maxY = Math.max(0, stack.total - this.height);
+    // A split toggle: the cursor keeps its line.
+    if (this.cursorSplit !== null && this.cursorSplit !== split) {
+      const pair = view.pairs[this.cursor];
+      this.cursor = split ? view.pairOf[this.cursor] ?? 0 : pair ? pair.right ?? pair.left : 0;
+      this.visual = null;
+    }
+    this.cursorSplit = split;
+    this.cursor = Math.max(0, Math.min(count - 1, this.cursor));
+    if (this.follow) this.y = yShowing(stack, this.cursor, this.y, this.height);
     if (this.reveal) {
       this.reveal = false;
       const at = stack.items.findIndex((item) => item.extra?.composer);
       if (at >= 0) this.y = Math.min(stack.tops[at], Math.max(this.y, stack.tops[at] + COMPOSER - this.height));
     }
     this.y = Math.max(0, Math.min(this.y, maxY));
-    const draw = split ? (i) => splitRow(p, view, view.pairs[i], marks) : (i) => unifiedRow(p, view, i, marks);
+    if (!this.follow) this.cursor = lineInView(stack, this.cursor, this.y, this.height);
+    this.follow = false;
+    if (!shade) shade = this.visualSpan();
+    // The cursor shows while the diff has the keys.
+    const cursor = this.zone === "diff" && this.handle.is_focused() ? this.cursor : -1;
+    const draw = split
+      ? (i) => splitRow(p, view, view.pairs[i], { ...marks, here: i === cursor })
+      : (i) => unifiedRow(p, view, i, { ...marks, here: i === cursor });
     // Only the items in view are built.
     const first = firstShown(stack.tops, this.y);
     const shown = [];
@@ -1097,6 +1314,24 @@ export default class Review extends View {
           .on_click(() => this.submitReview())
           .child(`Submit review · ${n}`),
       );
+  }
+
+  searchBar(t) {
+    if (!this.searching) return div();
+    const total = this.hits().length;
+    const count = !this.query ? "" : !total ? "No match" : this.hitAt >= 0 ? `${this.hitAt + 1}/${total}` : `${total} found`;
+    return h_flex().h(32).flex_none().px(8).gap(6).items_center().border_b(1).border_color(t.border).bg(t.chrome)
+      .child(div().w(10).flex_none().text_size(12).text_color(t.dim).child("/"))
+      .child(
+        div().id("review-find").flex_1().min_w(0).h(24).px(6).flex().items_center().rounded(6).border_1()
+          .border_color(this.typing === "find" ? t.accent : t.border).cursor_text()
+          .on_mouse_down("left", stop)
+          .child(Input.new(this.findInput).h_full().text_size(12).text_color(t.foreground)),
+      )
+      .child(div().flex_none().text_size(11).text_color(this.query && !total ? t.ansi1 : t.muted).child(count))
+      .child(this.button(t, "review-find-prev", icon("arrow-up", 12), () => this.jumpHit(-1), { tip: "Previous match (N)" }))
+      .child(this.button(t, "review-find-next", icon("arrow-down", 12), () => this.jumpHit(1), { tip: "Next match (n)" }))
+      .child(this.button(t, "review-find-close", icon("close", 12), () => this.closeSearch(), { tip: "Close (Esc)" }));
   }
 
   commitBox(t) {
