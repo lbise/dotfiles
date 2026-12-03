@@ -3,8 +3,8 @@
 
 import { exec } from "herdr";
 import { chatPollArgv, chatReceive, createChat } from "./model/chat.js";
-import { parseCommands, parseModels, parseSessions, parseTree } from "./model/lists.js";
-import { inboxArgvs, listArgv, readArgv } from "./model/protocol.js";
+import { parseCommands, parseInfo, parseModels, parseSessions, parseTree } from "./model/lists.js";
+import { inboxArgvs, listArgv, readArgv, utf8Length } from "./model/protocol.js";
 
 const TIMEOUT = 8000;
 const LIST_TIMEOUT = 12000; // Pi has 5 s to answer a list request
@@ -45,6 +45,9 @@ function kept(store, address, pi, file) {
       readAt: 0,
       changedAt: 0, // when a read last brought something new, on this machine's clock
       commands: [], // Pi's slash commands, from commands.json
+      info: null, // what Pi loaded (context, skills, prompts, extensions), from info.json
+      infoAt: 0, // when it was last asked for
+      infoAsked: false, // an answer came back, info.json or not
     };
     feeds.delete(address);
     feeds.set(address, feed);
@@ -120,6 +123,28 @@ export async function readCommands(feed) {
   if (!commands || JSON.stringify(commands) === JSON.stringify(feed.commands)) return false;
   feed.commands = commands;
   return true;
+}
+
+/** Reads what Pi loaded into `feed.info`. Resolves true when it changed. */
+export async function readInfo(feed) {
+  feed.infoAt = Date.now();
+  const info = parseInfo(await onMachine(feed, readArgv(feed.id, "info.json")).catch(() => ""));
+  feed.infoAsked = true;
+  if (!info || JSON.stringify(info) === JSON.stringify(feed.info)) return false;
+  feed.info = info;
+  return true;
+}
+
+const RESOURCE_BYTES = 256 * 1024;
+
+/**
+ * A file Pi loaded (a skill, a prompt, a context file), as text; take the path from `feed.info`.
+ * Resolves with `{ text, cut }`, `cut` when it was longer than the chat shows; rejects when it could not be read.
+ */
+export async function readResource(feed, path) {
+  if (!path.startsWith("/")) throw new Error(`not a path: ${path}`);
+  const text = await onMachine(feed, ["head", "-c", String(RESOURCE_BYTES + 1), "--", path]);
+  return { text, cut: utf8Length(text) > RESOURCE_BYTES };
 }
 
 /**

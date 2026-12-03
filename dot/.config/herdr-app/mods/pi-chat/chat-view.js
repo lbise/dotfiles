@@ -19,15 +19,17 @@ import { loadImages } from "./images.js";
 import { loadDiagrams } from "./diagrams.js";
 import { Composer } from "./composer.js";
 import { SharedDraft } from "./draft.js";
-import { childFeedFor, feedFor, feedFree, feedLive, feedSilent, readCommands, readFeed, sendCommand } from "./feeds.js";
+import { childFeedFor, feedFor, feedFree, feedLive, feedSilent, readCommands, readFeed, readInfo, sendCommand } from "./feeds.js";
 import { followFocus } from "./follow.js";
 import { HEADER_HEIGHT, headerButton, piHeader } from "./header.js";
+import { InfoPanel } from "./info.js";
+import { versionLead } from "./version.js";
 import { bindKeys } from "./keys.js";
 import { SENT_KEY, conversationRows } from "./rows.js";
 import { Picker } from "./picker.js";
 import { sessionMenu } from "./session-menu.js";
 import { SettingsPanel } from "./settings-panel.js";
-import { emptyChat, noExtension, silentMachine } from "./states.js";
+import { emptyChat, noExtension, noInfo, silentMachine } from "./states.js";
 import { StatusBar } from "./statusbar.js";
 import { taskStrip } from "./subagents.js";
 import { viewSwitch } from "./switch.js";
@@ -48,6 +50,7 @@ const GROW_AFTER = 30;
 const KEPT = 30; // sessions whose scroll and open rows are remembered
 const CODE_AFTER = 16; // a code block drawn plain gets its coloured view this soon after
 const SETTLE = 80; // a chat swapped in by a layout change hears commands once drawn
+const INFO_EVERY = 5000; // what Pi loaded is read again this often while it shows (a /reload changes it)
 
 /** The chat hidden by the layout (a maximized side panel): its commands are gone then. */
 function chatHidden(node = layout()) {
@@ -86,6 +89,9 @@ export class ChatView {
     this.hurryUntil = 0;
     this.second = -1;
     this.child = null; // { key, path, title, agent }: a subagent's conversation shows instead of Pi's
+    this.info = new InfoPanel();
+    this.infoOpen = false; // what Pi loaded shows instead of the conversation (the session menu's About)
+    this.infoShown = false; // it is on screen now: in place of an empty conversation, or opened
     this.childKeys = cx.focus_handle();
     this.keys = cx.focus_handle(); // the chat's own: a click on the conversation takes the keyboard here
     this.pointer = {
@@ -101,7 +107,7 @@ export class ChatView {
           cx.notify();
         });
       },
-      wheel: (event, cx) => this.timeline.wheel(event, cx),
+      wheel: (event, cx) => (this.infoShown ? this.info.timeline : this.timeline).wheel(event, cx),
     };
     bindKeys(cx);
     cx.timer.every(TICK, (cx) => this.tick(cx));
@@ -134,6 +140,8 @@ export class ChatView {
     if (!shown) return;
     if (this.child && this.child.key !== pi.key) this.child = null;
     const feed = this.feedOn(pi);
+    const own = feedFor(pi);
+    if ((this.infoOpen || !own.chat.turns.length) && own.chat.state && Date.now() - own.infoAt >= INFO_EVERY) this.loadInfo(own, cx);
     if (this.sent && Date.now() - this.sent.at > SENT_FOR) {
       this.sent = null;
       cx.notify();
@@ -148,6 +156,21 @@ export class ChatView {
       this.second = second;
       cx.notify();
     }
+  }
+
+  loadInfo(feed, cx) {
+    cx.spawn(async (cx) => {
+      await readInfo(feed);
+      cx.notify();
+    });
+  }
+
+  /** What Pi loaded, in place of the conversation, or the conversation again. */
+  toggleInfo(cx) {
+    this.infoOpen = !this.infoOpen;
+    const pi = target();
+    if (this.infoOpen && pi) this.loadInfo(feedFor(pi), cx);
+    cx.notify();
   }
 
   read(feed, cx) {
@@ -215,6 +238,8 @@ export class ChatView {
     this.openTurns = kept ? kept.openTurns : new Map();
     this.openSteps = kept ? kept.openSteps : new Set();
     this.session = session;
+    this.info.reset();
+    this.infoOpen = false;
     this.picker.kind = null;
     this.sessionOpen = false;
     this.pointer.hovered.clear();
@@ -437,6 +462,7 @@ export class ChatView {
     const last = feed.chat.turns[feed.chat.turns.length - 1];
     const sent = { text, images: files.filter((file) => file.image).map((file) => file.rel), at: Date.now(), after: last ? last.startedAt || 0 : 0 };
     this.sent = sent;
+    this.infoOpen = false;
     this.notice = "";
     this.hurryUntil = Date.now() + HURRY;
     this.timeline.follow();
@@ -510,7 +536,8 @@ export class ChatView {
       toggle: (cx) => this.toggleSession(cx),
       pick: (action, cx) => {
         this.closeSession(cx);
-        this.runSession(action, "", cx);
+        if (action === "info") this.toggleInfo(cx);
+        else this.runSession(action, "", cx);
       },
       close: (cx) => this.closeSession(cx),
     });
@@ -551,9 +578,16 @@ export class ChatView {
   conversation(t, look, feed, zoom) {
     const child = Boolean(feed.chat.file);
     const items = conversationRows(feed.chat, child ? null : this.sent, this.pictures);
+    const width = this.width ? Math.min(look.width, this.width - 48) : look.width; // the rows' padding
+    this.infoShown = !child && (this.infoOpen || !items.length) && Boolean(feed.info);
+    if (this.infoShown) {
+      const close = this.infoOpen ? (cx) => this.toggleInfo(cx) : null;
+      const send = (command, cx) => this.command(command, cx);
+      return this.info.render(t, feed, { welcome: !close, close, width, readingWidth: look.width, zoom, pointer: this.pointer, code: this.code, program: target()?.program, send });
+    }
+    if (!child && this.infoOpen && feed.infoAsked) return noInfo(t, (cx) => this.toggleInfo(cx));
     if (!items.length) return child ? div().flex_1() : emptyChat(t);
     const now = agentNow(feed);
-    const width = this.width ? Math.min(look.width, this.width - 48) : look.width; // the rows' padding
     // Subagents Pi's last turn started and still runs: that turn is not over yet.
     const turns = feed.chat.turns;
     const waiting = child ? null : { count: pendingSubagents(feed.chat.state), key: turns.length ? turns[turns.length - 1].key : null };
@@ -653,7 +687,15 @@ export class ChatView {
     const header = div()
       .h(HEADER_HEIGHT)
       .flex_none()
-      .child(piHeader(t, pi, live ? this.titleMenu(t, state) : "", [this.settingsButton(t, look), viewSwitch(t, "chat", (mode) => chooseView(pi, mode))]));
+      .child(
+        piHeader(
+          t,
+          pi,
+          live ? this.titleMenu(t, state) : "",
+          [this.settingsButton(t, look), viewSwitch(t, "chat", (mode) => chooseView(pi, mode))],
+          live ? versionLead(t, "pi-chat-head", state, (command, cx) => this.command(command, cx), (cx) => this.toggleInfo(cx)) : [],
+        ),
+      );
     if (live && this.child && this.child.key === pi.key) return this.renderChild(t, look, pi, zoom, root);
     if (!live) {
       const body = feed.reads > 0 ? noExtension(t, feed.chat.problem, openTerminal) : feedSilent(feed) ? silentMachine(t, pi.machine, openTerminal) : div().flex_1();
@@ -672,6 +714,11 @@ export class ChatView {
   // conversation, say): Ctrl+C and typing go to the reply box. A selection's Ctrl+C
   // copies before this hears it.
   strayKey(event, cx) {
+    // Esc the reply box did not take (Pi is not working): back from what Pi loaded.
+    if (event.keystroke === "escape" && this.infoOpen) {
+      this.toggleInfo(cx);
+      return cx.stop_propagation();
+    }
     // Only the chat's own focus: keys from a focused field (the reply box, a picker, the
     // ask view) bubble here too, and a dead key's `~` would be typed a second time.
     if (!this.keys.is_focused()) return;

@@ -233,3 +233,63 @@ export function completePath(text, found) {
   if (found.length === 1 && !common.endsWith("/")) common += " ";
   return common.length > at.word.length ? text.slice(0, at.start) + common : text;
 }
+
+/**
+ * @typedef {object} Resource One thing Pi loaded, from info.json.
+ * @property {string} name What Pi calls it: a skill's or prompt's name, a context file's or extension's short path.
+ * @property {string} description
+ * @property {string|null} path The file on Pi's machine; null when Pi did not say.
+ *
+ * @typedef {object} Info What Pi loaded for the session (info.json).
+ * @property {Resource[]} context
+ * @property {Resource[]} skills
+ * @property {Resource[]} prompts
+ * @property {Resource[]} extensions
+ */
+
+// An extension's name: its file without extension, or for an index file the folder
+// it is in, a package's own folder (`pi-footer/src/index.ts`) rather than its src.
+const extensionName = (path) => {
+  const parts = path.split("/").filter(Boolean);
+  let name = (parts.pop() || "").replace(/\.[cm]?[jt]s$/, "");
+  if (name === "index") while (parts.length && (name === "index" || /^(src|dist|lib)$/.test(name))) name = parts.pop();
+  return name || path;
+};
+
+/**
+ * @param {string} text info.json
+ * @returns {Info|null} Null when it is not a version 1 file.
+ */
+export function parseInfo(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object" || data.v !== 1) return null;
+  const list = (items, name) =>
+    (Array.isArray(items) ? items : [])
+      .filter((item) => item && typeof item === "object")
+      .map((item) => {
+        const path = str(item.path) || null;
+        return { name: name(item, path), description: str(item.description).replace(/\s+/g, " ").trim(), path };
+      })
+      .filter((item) => item.name);
+  return {
+    context: list(data.context, (_item, path) => path || ""),
+    skills: list(data.skills, (item) => str(item.name)),
+    prompts: list(data.prompts, (item) => str(item.name)),
+    extensions: list(data.extensions, (_item, path) => (path ? extensionName(path) : "")),
+  };
+}
+
+/**
+ * A markdown file's YAML front matter (a skill's name and description) apart from its body.
+ * @param {string} text
+ * @returns {{ front: string, body: string }} `front` is "" when there is none.
+ */
+export function splitFrontMatter(text) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+  return match ? { front: match[1], body: text.slice(match[0].length) } : { front: "", body: text };
+}

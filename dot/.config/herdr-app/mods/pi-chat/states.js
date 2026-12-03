@@ -40,6 +40,11 @@ export function emptyChat(t) {
   return message(t, "Nothing here yet", "Write to Pi below to start.", null);
 }
 
+export function noInfo(t, back) {
+  const text = "Its chat extension is older than this chat. Run /reload in Pi, or restart it.";
+  return message(t, "Pi did not say what it loaded", text, button(t, "pi-chat-info-back", "Back to the conversation", back));
+}
+
 export function noExtension(t, problem, openTerminal) {
   const text =
     problem === "version"

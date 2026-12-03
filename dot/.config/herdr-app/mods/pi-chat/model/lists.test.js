@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { completePath, matches, pathChoices, pathWord, parseCommands, parseModels, parseSessions, parseTree, sessionCommand, slashItems, slashQuery } from "./lists.js";
+import { completePath, matches, pathChoices, pathWord, parseCommands, parseInfo, parseModels, parseSessions, parseTree, sessionCommand, slashItems, slashQuery, splitFrontMatter } from "./lists.js";
 import { formatAge } from "./format.js";
 
 test("sessions are checked and their titles made one line", () => {
@@ -113,4 +113,26 @@ test("the path menu keeps what the typed path still starts", () => {
   assert.deepEqual(pathChoices(found, "see ~/sr"), ["~/src/"]);
   assert.deepEqual(pathChoices(found, "see ~/x"), []);
   assert.deepEqual(pathChoices(found, "see "), []);
+});
+
+test("info names what Pi loaded and drops what it cannot show", () => {
+  const text = JSON.stringify({ v: 1,
+    context: [{ path: "/home/u/AGENTS.md" }, { path: 3 }],
+    skills: [{ name: "tdd", description: "Test\n first", path: "/s/tdd/SKILL.md" }, { description: "nameless" }],
+    prompts: [{ name: "review", path: null }],
+    extensions: [{ path: "/e/usage/index.ts" }, { path: "/e/rtk.ts" }, { path: "/n/pi-footer/src/index.ts" }, {}] });
+  assert.deepEqual(parseInfo(text), {
+    context: [{ name: "/home/u/AGENTS.md", description: "", path: "/home/u/AGENTS.md" }],
+    skills: [{ name: "tdd", description: "Test first", path: "/s/tdd/SKILL.md" }],
+    prompts: [{ name: "review", description: "", path: null }],
+    extensions: [{ name: "usage", description: "", path: "/e/usage/index.ts" }, { name: "rtk", description: "", path: "/e/rtk.ts" }, { name: "pi-footer", description: "", path: "/n/pi-footer/src/index.ts" }],
+  });
+  assert.deepEqual(parseInfo(JSON.stringify({ v: 1 })), { context: [], skills: [], prompts: [], extensions: [] });
+  assert.equal(parseInfo("{"), null);
+  assert.equal(parseInfo(JSON.stringify({ v: 2 })), null);
+});
+
+test("front matter comes apart from the body", () => {
+  assert.deepEqual(splitFrontMatter("---\nname: tdd\n---\n# TDD\n"), { front: "name: tdd", body: "# TDD\n" });
+  assert.deepEqual(splitFrontMatter("# No front\n---\n"), { front: "", body: "# No front\n---\n" });
 });

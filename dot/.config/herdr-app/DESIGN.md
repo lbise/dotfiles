@@ -296,7 +296,7 @@ These are the terminal's ANSI slots (`ansi4`, `ansi5`, `ansi3`, `ansi1`), not se
 ### Named Rules
 **The Pressable Accent Rule.** The accent marks what can be pressed (send, stop, a primary button, the reply box) or what has been picked (an ask option). It never marks a heading, a status or a decoration. A spinner is text colour, not accent.
 
-**The Cells Carry the Colour Rule.** Blue, violet, amber and rose mean a step's kind. Outside a cell the only hues are rose for a failure, green for added lines, and amber and rose on a usage figure that warns (from 70 % and 90 %, as the terminal footer); everything else is a grey. Code blocks are the one exception: they are terminal text, so their syntax takes the terminal's ANSI slots the way Herdr's file viewer does (keywords `ansi5`, strings `ansi2`, functions `ansi4`, types `ansi3`, numbers and booleans `ansi1`, constants and escapes `ansi6`, comments muted).
+**The Cells Carry the Colour Rule.** Blue, violet, amber and rose mean a step's kind. Outside a cell the only hues are rose for a failure, green for added lines, amber and rose on a usage figure that warns (from 70 % and 90 %, as the terminal footer), and amber on an out-of-date Pi; everything else is a grey. Code blocks are the one exception: they are terminal text, so their syntax takes the terminal's ANSI slots the way Herdr's file viewer does (keywords `ansi5`, strings `ansi2`, functions `ansi4`, types `ansi3`, numbers and booleans `ansi1`, constants and escapes `ansi6`, comments muted).
 
 **The Theme Owns the ANSI Rule.** Each theme brings its own ANSI palette, chosen with its Neovim scheme; the cells and code syntax borrow those slots rather than defining their own.
 
@@ -417,6 +417,12 @@ The picked ticket reads as a document. A header that does not scroll: the 28px i
 ### Empty and error states
 Centred in the conversation, at most 440px wide: a 15px title at 500, a 13px muted line, and when there is something to do, an accent button (30px, 8px radius, 13px at 500): "Open Terminal". Used for "Nothing here yet", "No chat for this Pi" (no extension or version mismatch) and "1-wsl is not answering". A silent machine also shows a rose notice above the reply box while the last conversation stays visible.
 
+### What Pi loaded
+An empty conversation shows, in the reading column from its top, Pi's logo on a 40px surface tile beside "Pi <version>" (15px at 500) over a 13px muted line, then labelled groups Context, Skills, Prompts, Extensions (12.5px muted label, its count in the terminal font). Rows are 30px, 6px-inset, 6px radius: a chevron, the name (skills in the UI font, paths and `/prompts` in the terminal font 12.5px), the description or path muted and truncated; rows that open fill surface on hover. Opened, the file hangs under its row behind a 2px rule-grey left line: its path in the terminal font 12px muted, front matter as a YAML code block, the rest as an answer's markdown. The session menu's "Version, skills, context…" (book glyph, open while Pi works) shows the same in place of the conversation, with a 28px back arrow beside the title; Esc or sending also returns. An older extension without the list keeps "Nothing here yet".
+
+### Pi's version and update
+The header shows Pi's version after "Pi" in the terminal font, 12px muted (in the chat it fills surface on hover and opens what Pi loaded). An out-of-date Pi adds a 24px chip after it, 7px radius, 12px at 500, amber text on amber at 15% (25% on hover) with a 12px glyph: "↑ Update to 1.8.0", then a surface chip with a spinner "Updating to 1.8.0…", then "⟳ Restart for 1.8.0" (dim while Pi works). What Pi loaded repeats it under its title, after an amber line ("Pi 1.8.0 is out.", "Pi 1.8.0 is installed. Restart Pi to use it.").
+
 ### Conversation motion
 New rows fade in and rise 6px (160ms, ease-out); rows already there when the chat opens do not animate. Another session, or a move in its tree, starts the list over at its newest message with nothing open. While Pi compacts, the last row is a live line: a text-colour spinner and "Compacting…"; a command Pi refused shows as the rose notice above the reply box ("Pi's chat extension reports: …"). Spinners turn once per 900ms. The scroll thumb is a 4px rule-grey bar, 3px from the right edge.
 
@@ -432,7 +438,7 @@ New rows fade in and rise 6px (160ms, ease-out); rows already there when the cha
 
 ### Don't:
 - **Don't** use the accent for status, headings, rules or decoration; it marks what can be pressed or what is picked.
-- **Don't** use blue or violet outside cells, amber outside a warning usage figure, or rose and green outside failures, warnings and line counts.
+- **Don't** use blue or violet outside cells, amber outside a warning usage figure or an out-of-date Pi, or rose and green outside failures, warnings and line counts.
 - **Don't** shadow anything that sits in the conversation; shadows are for things that float.
 - **Don't** change the terminal's ANSI palette away from Tokyo Night; the cells depend on it.
 - **Don't** let ligatures join typed signs, in the chat or the terminal.

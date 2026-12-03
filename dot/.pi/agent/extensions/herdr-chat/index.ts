@@ -20,6 +20,7 @@ import { type Command, takeInbox } from "./inbox.ts";
 import { type SessionInfo, sessionItems, treeItems } from "./lists.ts";
 import { type LoginRuntime, runLogin } from "./login.ts";
 import { createPublisher, writeJsonAtomic } from "./publish.ts";
+import { checkLatest, fetchLatest, relaunch, relaunchCommand, release, releaseState, selfUpdate } from "./release.ts";
 import { type Step, stepKind, stepLabel } from "./steps.ts";
 
 /** Sent by the usage extension: [{ key, text, label?, percent?, resets?, detail?, tone?, note?, noteTone? }] in footer order, plain text. */
@@ -94,6 +95,49 @@ async function listSessions(cwd: string, sessionDir: string): Promise<SessionInf
 }
 
 type ModelRef = { provider: string; id: string };
+
+/** Pi's version, loaded when needed: plain `node --test` cannot import pi. Null when unknown. */
+async function piVersion(): Promise<string | null> {
+  try {
+    const { VERSION } = await import("@earendil-works/pi-coding-agent");
+    return typeof VERSION === "string" ? VERSION : null;
+  } catch {
+    return null;
+  }
+}
+
+type Source = { sourceInfo?: { path?: string } };
+
+/** What Pi loaded for this session, as its startup listing shows it: info.json. */
+export function resourceInfo(pi: ExtensionAPI, c: ExtensionContext) {
+  const commands = pi.getCommands() as (Source & { name: string; description?: string; source: string })[];
+  // shortcut: an event's context has no getSystemPromptOptions() (only a command's), so context files
+  // are the paths of the system prompt's <project_instructions> and skills those with a /skill:
+  // command (none when enableSkillCommands is off); use the options once events get them.
+  const context = [...c.getSystemPrompt().matchAll(/<project_instructions path="([^"]+)">/g)].map((match) => ({ path: match[1] }));
+  // shortcut: Pi gives extensions no list of extensions, so one that registers no command or tool
+  // is missing; read Pi's list once extensions can.
+  const extensions = new Set<string>();
+  for (const item of [...commands.filter((command) => command.source === "extension"), ...(pi.getAllTools() as Source[])]) {
+    const path = item.sourceInfo?.path;
+    if (path && !path.startsWith("builtin:") && !path.startsWith("<")) extensions.add(path);
+  }
+  const listed = (source: string) =>
+    commands
+      .filter((command) => command.source === source)
+      .map((command) => ({
+        name: source === "skill" ? command.name.replace(/^skill:/, "") : command.name,
+        description: command.description ?? "",
+        path: command.sourceInfo?.path ?? null,
+      }));
+  return {
+    v: 1,
+    context,
+    skills: listed("skill"),
+    prompts: listed("prompt"),
+    extensions: [...extensions].sort().map((path) => ({ path })),
+  };
+}
 
 /** The device id some logins send (OpenAI's), from Pi's global settings as /login takes it. */
 async function deviceIdReader(cwd: string): Promise<() => string> {
@@ -181,7 +225,10 @@ export default function (pi: ExtensionAPI) {
 }
 
 /** Wires the extension to the state directory `dir`. Nothing is written until a session with a UI starts. */
-export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions, saveScope = saveEnabledModels, deviceId = deviceIdReader) {
+/** Where Pi's newest release and its update come from, and how Pi starts again; tests replace them. */
+const RELEASE_IO = { latest: fetchLatest, update: selfUpdate, relaunch };
+
+export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions, saveScope = saveEnabledModels, deviceId = deviceIdReader, io = RELEASE_IO) {
   const inboxDir = join(dir, "inbox");
 
   /** Set while a session with a UI runs; everything else is a no-op without it. */
@@ -272,6 +319,7 @@ export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions,
       stream: streaming ? { text: messageText(streaming.message), thinking: streaming.thinking } : null,
       ask: asker.current(),
       draft: c.ui.getEditorText(),
+      pi: releaseState(),
       error,
     };
   }
@@ -369,6 +417,33 @@ export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions,
           .finally(() => {
             loggingIn = false;
           });
+        return;
+      }
+      case "update": {
+        const r = release();
+        if (r.update?.status === "running") throw new Error("update: Pi is already updating");
+        r.update = { status: "running" };
+        // Not awaited: the inbox stays free while npm works.
+        void io
+          .update(pi.exec.bind(pi), r.version)
+          .then((installed) => void (r.update = { status: "done", version: installed ?? r.latest }))
+          .catch((err) => {
+            r.update = null;
+            fail(`update: ${short(err)}`);
+          })
+          .finally(() => ctx && publisher.schedule());
+        return;
+      }
+      case "restart": {
+        if (working || compacting || !c.isIdle()) throw new Error(`restart: wait, Pi is ${compacting ? "compacting" : "working"}`);
+        const file = c.sessionManager.getSessionFile() ?? null;
+        // Pi writes the session file with the first message: before it, there is nothing to resume.
+        const command = relaunchCommand(file && existsSync(file) ? file : null);
+        if (!command) throw new Error(`restart: cannot type the session path ${file}`);
+        const hc = await pi.exec("sh", ["-c", "command -v hc"], { timeout: 2000 });
+        if (hc.code !== 0) throw new Error("restart: hc is not on Pi's PATH");
+        io.relaunch(basename(dir), process.pid, command);
+        c.shutdown();
         return;
       }
       case "draft":
@@ -640,6 +715,7 @@ export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions,
     // The tick picks up what no event announces (a typed draft, entries added by other extensions)
     // and covers an inbox watcher that failed or missed a file.
     tick = setInterval(() => {
+      checkLatest(io.latest, () => ctx && publisher.schedule());
       void scan();
       publisher.schedule();
     }, TICK_MS);
@@ -656,6 +732,9 @@ export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions,
     });
     void refreshGit(c);
     void scan();
+    writeJsonAtomic(join(dir, "info.json"), resourceInfo(pi, c));
+    release().version ??= await piVersion();
+    checkLatest(io.latest, () => ctx && publisher.schedule());
   });
 
   on("session_shutdown", () => {

@@ -5,10 +5,11 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { nextCommand, panes, props, run, theme } from "herdr";
-import { feedFor } from "./feeds.js";
+import { feedFor, sendCommand } from "./feeds.js";
 import { followFocus } from "./follow.js";
 import { headerButton, piHeader } from "./header.js";
 import { viewSwitch } from "./switch.js";
+import { versionLead } from "./version.js";
 import { icon, shortFolder } from "./ui.js";
 import { chooseView, piPane, target } from "./view.js";
 
@@ -76,8 +77,11 @@ export class PaneHeader {
     const pi = piPane(pane);
     const status = this.status(t, pane.status);
     const trailing = [...(status ? [status] : []), ...this.buttons(t, pane)];
+    const state = pi ? feedFor(pi).chat.state : null;
+    // shortcut: a command that does not reach Pi's machine is dropped here; the chat says so, this header does not.
+    const send = (command) => void sendCommand(feedFor(pi), command).catch(() => undefined);
     const body = pi
-      ? piHeader(t, pi, (feedFor(pi).chat.state || {}).title || "", [...trailing, viewSwitch(t, "terminal", (mode) => chooseView(pi, mode))])
+      ? piHeader(t, pi, (state || {}).title || "", [...trailing, viewSwitch(t, "terminal", (mode) => chooseView(pi, mode))], versionLead(t, `pi-chat-pane-${pane.pane}-head`, state, send))
       : this.plain(t, pane, trailing);
     return body
       .id(`pi-chat-pane-${pane.pane}`)

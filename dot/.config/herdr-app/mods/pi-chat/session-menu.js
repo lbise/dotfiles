@@ -1,5 +1,5 @@
 // The session's title in the chat header, and the menu it opens: start a new
-// session, resume another, go back in the tree, compact, reload.
+// session, resume another, go back in the tree, compact, reload, see what Pi loaded.
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
@@ -12,12 +12,13 @@ const ITEMS = [
   { key: "tree", text: "Tree…", glyph: "branch", note: "/tree" },
   { key: "compact", text: "Compact", glyph: "compact", note: "/compact" },
   { key: "reload", text: "Reload", glyph: "refresh", note: "/reload" },
+  { key: "info", text: "Version, skills, context…", glyph: "skill" }, // the chat's own: open while Pi works
 ];
 
 /**
  * @param {Record<string, string>} t The theme.
  * @param {{ title: string, open: boolean, busy: boolean, toggle: (cx: object) => void, pick: (action: string, cx: object) => void, close: (cx: object) => void }} options
- *   `busy`: Pi is not idle, and takes no session command.
+ *   `busy`: Pi is not idle, and takes no session command (`pick` still gets "info").
  */
 export function sessionMenu(t, { title, open, busy, toggle, pick, close }) {
   const trigger = h_flex()
@@ -41,7 +42,7 @@ export function sessionMenu(t, { title, open, busy, toggle, pick, close }) {
     open,
     below: true,
     width: 220,
-    items: ITEMS.map((item) => ({ ...item, off: busy })),
+    items: ITEMS.map((item) => ({ ...item, off: busy && item.key !== "info" })),
     pick,
     close,
   }).flex_shrink(1).min_w(0);

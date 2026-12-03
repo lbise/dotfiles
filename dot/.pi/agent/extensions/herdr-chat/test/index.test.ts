@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test, { afterEach } from "node:test";
 
 import extension, { activate, parseTasks, SESSION_COMMAND, startedByPi, thinkingLevels } from "../index.ts";
+import { release } from "../release.ts";
 
 const realTerminalId = process.env.HC_TERMINAL_ID;
 const cleanups: (() => unknown)[] = [];
@@ -12,6 +13,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
   delete (globalThis as any)[Symbol.for("herdr-chat.scope")];
   delete (globalThis as any)[Symbol.for("herdr-chat.last")];
+  delete (globalThis as any)[Symbol.for("herdr-chat.release")];
   if (realTerminalId === undefined) delete process.env.HC_TERMINAL_ID;
   else process.env.HC_TERMINAL_ID = realTerminalId;
 });
@@ -49,10 +51,15 @@ function setup({ hasUI = true } = {}) {
     registerTool: (tool: any) => tools.set(tool.name, tool),
     registerCommand: (name: string, command: any) => commands.set(name, command),
     getCommands: () => [
-      { name: "skill:tdd", description: "Test first", source: "skill" },
-      { name: "review", source: "prompt" },
-      { name: "usage-refresh", description: "Refresh", source: "extension" },
-      { name: SESSION_COMMAND, description: "Internal", source: "extension" },
+      { name: "skill:tdd", description: "Test first", source: "skill", sourceInfo: { path: "/s/tdd/SKILL.md" } },
+      { name: "review", source: "prompt", sourceInfo: { path: "/p/review.md" } },
+      { name: "usage-refresh", description: "Refresh", source: "extension", sourceInfo: { path: "/e/usage/index.ts" } },
+      { name: SESSION_COMMAND, description: "Internal", source: "extension", sourceInfo: { path: "/e/herdr-chat/index.ts" } },
+    ],
+    getAllTools: () => [
+      { name: "read", sourceInfo: { path: "builtin:read" } },
+      { name: "ask_user", sourceInfo: { path: "/e/herdr-chat/index.ts" } },
+      { name: "delegate", sourceInfo: { path: "/e/delegate/index.ts" } },
     ],
     getThinkingLevel: () => thinking,
     setThinkingLevel: (level: string) => void (thinking = level),
@@ -94,6 +101,7 @@ function setup({ hasUI = true } = {}) {
     shutdown: () => calls.push(["shutdown"]),
     compact: (options: any) => calls.push(["compact", options]),
     getContextUsage: () => ({ tokens: 1200, contextWindow: 200000, percent: 0.6 }),
+    getSystemPrompt: () => '<project_context>\n<project_instructions path="/home/u/AGENTS.md">\nsecret\n</project_instructions>\n</project_context>',
     ui: {
       getEditorText: () => draft,
       setEditorText: (text: string) => void (draft = text),
@@ -125,13 +133,20 @@ function setup({ hasUI = true } = {}) {
   };
 
   const saved: (string[] | undefined)[] = [];
-  activate(pi as any, dir, sessions, async (_cwd, patterns) => void saved.push(patterns), async () => () => "device-1");
+  const updates: { resolve: () => void; reject: (err: Error) => void }[] = [];
+  const relaunched: unknown[][] = [];
+  const io = {
+    latest: async () => "1.8.0",
+    update: () => new Promise<null>((resolve, reject) => void updates.push({ resolve: () => resolve(null), reject })),
+    relaunch: (...args: unknown[]) => void relaunched.push(args),
+  };
+  activate(pi as any, dir, sessions, async (_cwd, patterns) => void saved.push(patterns), async () => () => "device-1", io as any);
   const emit = (name: string, event: any = {}) => handlers.get(name)!(event, ctx);
   cleanups.push(() => emit("session_shutdown"));
   const state = () => JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
   let seq = 0;
   const send = (command: unknown) => writeFileSync(join(dir, "inbox", `${Date.now()}-${seq++}.json`), JSON.stringify(command));
-  return { dir, pi, ctx, handlers, busHandlers, tools, commands, calls, entries, prompts, listed, saved, emit, state, send };
+  return { dir, pi, ctx, handlers, busHandlers, tools, commands, calls, entries, prompts, listed, saved, emit, state, send, updates, relaunched };
 }
 
 test("registers nothing outside a herdr-core terminal", () => {
@@ -200,6 +215,7 @@ test("session start publishes the state and the commands", async () => {
       stream: null,
       ask: null,
       draft: "",
+      pi: { version: null, latest: null, update: null }, // plain node cannot import pi: version unknown, so nothing is newer
       error: null,
     }
   );
@@ -212,6 +228,15 @@ test("session start publishes the state and the commands", async () => {
     ],
   });
   assert.deepEqual([...h.tools.keys()], ["ask_user"]);
+  // Paths only: the chat reads a file's content when the person opens it.
+  const info = await until(() => JSON.parse(readFileSync(join(h.dir, "info.json"), "utf8")), "info.json");
+  assert.deepEqual(info, {
+    v: 1,
+    context: [{ path: "/home/u/AGENTS.md" }],
+    skills: [{ name: "tdd", description: "Test first", path: "/s/tdd/SKILL.md" }],
+    prompts: [{ name: "review", description: "", path: "/p/review.md" }],
+    extensions: [{ path: "/e/delegate/index.ts" }, { path: "/e/herdr-chat/index.ts" }, { path: "/e/usage/index.ts" }],
+  });
 });
 
 test("the picker offers the scoped models when pi has a scope", async () => {
@@ -561,4 +586,36 @@ test("a new session starts with the model and thinking level last chosen", async
   await h.emit("session_start", { reason: "new" });
   assert.deepEqual(h.calls.filter((c) => c[0] === "setModel"), [["setModel", "gpt-6"]]);
   assert.equal(h.pi.getThinkingLevel(), "low");
+});
+
+test("update runs pi update and says when the new version waits for a restart", async () => {
+  release().version = "1.7.0";
+  const h = setup();
+  await h.emit("session_start");
+  await until(() => h.state().pi.latest === "1.8.0", "the newer release");
+
+  h.send({ type: "update" });
+  await until(() => h.state().pi.update?.status === "running", "update running");
+  h.send({ type: "update" });
+  await until(() => h.state().error === "update: Pi is already updating", "second update refused");
+  h.updates[0].resolve();
+  await until(() => h.state().pi.update?.status === "done", "update done");
+  assert.deepEqual(h.state().pi, { version: "1.7.0", latest: "1.8.0", update: { status: "done", version: "1.8.0" } });
+
+  release().update = null;
+  h.send({ type: "update" });
+  await until(() => h.updates.length === 2, "second update");
+  h.updates[1].reject(new Error("npm failed"));
+  await until(() => h.state().error === "update: npm failed", "failure reported");
+  assert.equal(h.state().pi.update, null);
+});
+
+test("restart quits Pi and types it back into its terminal's shell", async () => {
+  const h = setup();
+  await h.emit("session_start");
+  h.send({ type: "restart" });
+  await until(() => h.relaunched.length, "relaunch");
+  // The session file does not exist yet (no message): a new Pi.
+  assert.deepEqual(h.relaunched, [["t7", process.pid, "pi"]]);
+  assert.deepEqual(h.calls.filter((call) => call[0] === "shutdown"), [["shutdown"]]);
 });

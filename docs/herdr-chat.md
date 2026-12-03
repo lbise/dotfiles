@@ -69,6 +69,7 @@ Pi event announces (a typed draft, entries from other extensions) is picked up w
   "stream": { "text": "The check belongs in…", "thinking": false },  // assistant message being written, else null; thinking: the model is reasoning right now
   "ask": { "id": "a1", "questions": [ { "question": "Which accent?", "context": "…", "options": [ { "label": "Lime", "description": "…", "recommended": true } ], "multi": false } ] },  // else null
   "draft": "",                    // text in Pi's input box
+  "pi": { "version": "1.7.0", "latest": "1.8.0", "update": null },  // Pi's own release, see Pi's release
   "error": null                   // last extension error as a short string, for the mod to show; null again once a later inbox command succeeds
 }
 ```
@@ -131,6 +132,23 @@ commands (`/new`, `/compact`, `/model`, ...) are not listed: Pi does not expose 
 a `prompt` cannot run them; `/new`, `/compact`, `/resume` and `/tree` are the inbox's `session`
 commands, `/login` its `login` command. To run a listed one, send `{ "type": "prompt", "text": "/skill:tdd …" }`.
 
+### `info.json` (extension writes once per session start and on reload)
+
+```jsonc
+{ "v": 1,
+  "context": [ { "path": "/home/u/.pi/agent/AGENTS.md" } ],
+  "skills": [ { "name": "tdd", "description": "…", "path": "/home/u/.agents/skills/tdd/SKILL.md" } ],
+  "prompts": [ { "name": "review", "description": "", "path": "/home/u/.pi/agent/prompts/review.md" } ],
+  "extensions": [ { "path": "/home/u/.pi/agent/extensions/usage/index.ts" } ] }
+```
+
+What Pi loaded, as its startup listing shows it, in Pi's order (extensions sorted by path). Paths
+only: the chat reads a file when the person opens it (`head -c` on Pi's machine, at most 256 KiB),
+and only paths listed here. Pi gives an event handler no list of these, so the extension takes them
+where it can: context files are the paths of the system prompt's `<project_instructions>`, skills and
+prompts come from `pi.getCommands()` (no skills when `enableSkillCommands` is off), and extensions are
+the files that registered a command or a tool (one that only handles events is missing).
+
 ### `inbox/` (mod writes, extension reads)
 
 One JSON file per command, named `<epoch ms>-<random>.json`, written as a temp file and renamed.
@@ -150,6 +168,8 @@ made the name does not matter. A command that cannot run sets `state.error`.
 { "type": "answer", "id": "a1", "value": [ { "selected": ["Lime"], "text": "darker" } ] }  // one reply per question, or null to dismiss; ignored when id is not the pending ask
 { "type": "draft", "text": "…" }                                  // set Pi's input box
 { "type": "login", "provider": "copilot" }                       // like /login [provider]; see Login below
+{ "type": "update" }                                             // pi update; see Pi's release
+{ "type": "restart" }                                            // quit Pi and start it again on this session; see Pi's release
 { "type": "session", "action": "new" }                          // like /new
 { "type": "session", "action": "reload" }                       // like /reload
 { "type": "session", "action": "compact", "instructions": "…" }  // like /compact [instructions]; instructions optional
@@ -177,6 +197,27 @@ Pi's own `/fork`, `/clone`, `/reload`) Pi restarts the extension: `state.json` a
 when the usage extension reports again. Commands still in the same inbox scan after a `new` or
 `resume` are dropped. After `new`, the new session takes the model and thinking level last selected in this
 Pi process (by the chat or Pi's own keys) instead of Pi's defaults.
+
+### Pi's release
+
+`pi.version` is the Pi that runs (null when unknown). `pi.latest` is the newest release on pi.dev
+(the address Pi's own "Update Available" asks) when it is newer than `version`, else null. It is asked
+at the first session start of the process and again every 6 hours; never with `PI_OFFLINE` or
+`PI_SKIP_VERSION_CHECK`, as Pi's own check. `pi.update` is `null`, `{ "status": "running" }`, or
+`{ "status": "done", "version": "1.8.0" }`: installed, but this process still runs `version`. All of it
+is kept for the whole Pi process (`/new`, `/reload` keep it).
+
+`update` runs `pi update --self` with the running Pi's own Node and CLI (so its install, managed or
+npm, and `PI_SELF_UPDATE_COMMAND` apply), in the home folder, for at most 10 minutes, then asks the
+`pi` on PATH its version. It returns at once; refused while one runs. A failure (Pi's last line of
+output, or "pi update ran, but pi --version still reports 1.7.0": `pi update` exits 0 also then) sets
+`state.error` and `update` back to null.
+
+`restart` (refused while Pi works) quits Pi and, once its process has exited, types
+`pi --session '<sessionFile>'` (`pi` before the first message) into its terminal with `hc send`: Herdr
+runs agents in the person's shell, which stays when Pi exits. Refused when `hc` is not on Pi's PATH or
+the session path holds a quote, backslash or line break. A Pi started without a shell around it (not
+by Herdr) quits and does not come back.
 
 ### Login
 
@@ -288,6 +329,15 @@ when idle, never when hidden.
   `data/pi-chat-uploads/` for the thumbnails, and on send uploaded to Pi's machine
   (`${TMPDIR:-/tmp}/herdr-chat-uploads-<uid>/`, mode 700). Pictures (png, jpg, gif, webp) go in the
   `prompt`'s `images`; other files are listed by path at the end of its text.
+- Pi's version stands beside "Pi" in the header (chat and terminal); pressing it in the chat opens
+  what Pi loaded. When `pi.latest` is set an amber button beside it offers "Update to 1.8.0", then
+  shows "Updating to 1.8.0…", then "Restart for 1.8.0" (when Pi is idle); the panel of what Pi loaded
+  says it too, beside Pi's logo.
+- What Pi loaded (`info.json`: context files, skills, prompts, extensions) shows in
+  place of an empty conversation, and from the session menu's "Version, skills, context…" at any
+  time, Pi working or not (back button or Esc to return). A context file, skill or prompt opens to
+  its content: front matter as YAML, the rest as markdown. `info.json` is read again every 5 s
+  while it shows, so a `/reload` shows.
 - Running subagents show in a strip over the reply box. The mod reads at the live pace while any
   subagent runs, also when Pi itself is idle. A finished background subagent shows as one line where
   its completion message stands, and a delegate step opens its subagent.

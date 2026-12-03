@@ -8,9 +8,11 @@ import { shortFolder } from "./ui.js";
 
 export const HEADER_HEIGHT = 46;
 
-function mark(t, program) {
-  const glyph = !program || !program.icon ? null : program.tint ? svg(program.icon).size(13).text_color(t.foreground) : image(program.icon).size(13);
-  return div().size(22).flex_none().flex().items_center().justify_center().rounded(6).bg(t.surface).when(glyph, (el) => el.child(glyph));
+/** The program's logo on a surface tile; `size` is the tile's, the logo takes 0.6 of it. */
+export function mark(t, program, size = 22) {
+  const inner = Math.round(size * 0.6);
+  const glyph = !program || !program.icon ? null : program.tint ? svg(program.icon).size(inner).text_color(t.foreground) : image(program.icon).size(inner);
+  return div().size(size).flex_none().flex().items_center().justify_center().rounded(Math.round(size * 0.27)).bg(t.surface).when(glyph, (el) => el.child(glyph));
 }
 
 /**
@@ -18,8 +20,9 @@ function mark(t, program) {
  * @param {object} pi The pane, from view.js.
  * @param {string|import("gpui-kit").Element} title The session's title, or "", or what stands in its place.
  * @param {import("gpui-kit").Element[]} trailing What stands at the right.
+ * @param {import("gpui-kit").Element[]} [lead] What stands right after "Pi": its version, and the update when there is one.
  */
-export function piHeader(t, pi, title, trailing) {
+export function piHeader(t, pi, title, trailing, lead = []) {
   const where = [pi.machine, shortFolder(pi.cwd)].filter(Boolean).join(" · ");
   return h_flex()
     .size_full()
@@ -33,6 +36,7 @@ export function piHeader(t, pi, title, trailing) {
     .text_color(t.foreground)
     .child(mark(t, pi.program))
     .child(div().flex_none().font_semibold().child("Pi"))
+    .children(lead)
     .when(title, (el) => el.child(typeof title === "string" ? div().flex_shrink(1).min_w(0).truncate().font_medium().child(title) : title))
     .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(where))
     .children(trailing);

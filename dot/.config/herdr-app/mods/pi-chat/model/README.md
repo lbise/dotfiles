@@ -43,7 +43,7 @@ for (const argv of inboxArgvs(id, { type: "prompt", text })) {
 | | `advance(cursor, poll)` | `{ cursor, lines, reset }`: the complete lines read and the new byte offset. |
 | | `inboxArgvs(terminalId, command)` | The commands that drop one file into `inbox/` (one, or several for a long prompt). |
 | | `listArgv(terminalId, what)` | Sends `list` (`"sessions"`, `"tree"` or `"models"`) and prints the file once Pi rewrote it; exit 3 when it did not within 5 s. |
-| | `readArgv(terminalId, name)` | Prints one file of the state directory (`commands.json`). |
+| | `readArgv(terminalId, name)` | Prints one file of the state directory (`commands.json`, `info.json`). |
 | | `utf8Length`, `utf8Bytes`, `base64` | Hand-written, for the engine that has none. |
 | `transcript.js` | `createTranscript(cwd?)` | An empty transcript. |
 | | `appendLines(transcript, lines)` | Feeds session-file lines; `transcript.turns` is the active branch. |
@@ -64,7 +64,9 @@ for (const argv of inboxArgvs(id, { type: "prompt", text })) {
 | | `usageCells("5h 38%")` | `{ label: "5h", percent: 38, detail: "", cells: boolean[10] }`. |
 | | `usageGroups(state.usage)` | The status bar's usage figures: `label`, `percent`, `resets` as Pi gives them, else read from the text. |
 | | `formatAge(ms, now)` | `now`, `5m ago`, `3h ago`, `2d ago`. |
-| `lists.js` | `parseSessions`, `parseTree`, `parseModels`, `parseCommands` | `sessions.json`, `tree.json` (your messages, indented under forks, `current` where Pi is), `models.json`, `commands.json`; null when not version 1. |
+| `lists.js` | `parseSessions`, `parseTree`, `parseModels`, `parseCommands`, `parseInfo` | `sessions.json`, `tree.json` (your messages, indented under forks, `current` where Pi is), `models.json`, `commands.json`, `info.json` (each item named: an extension by its file or package folder); null when not version 1. |
+| `release.js` | `releaseStep(state)` | Pi's next release step from `state.pi`: `update`, `updating` or `restart`, with its version; null when up to date. |
+| | `splitFrontMatter(text)` | `{ front, body }`: a markdown file's YAML front matter apart from the rest. |
 | | `slashItems(query, commands)` | The slash menu: session commands first, then by how well the name matches. |
 | | `sessionCommand(text)` | `"/compact keep tests"`, `"/login copilot"` to `{ action, instructions }`, else null. |
 | | `matches(query, fields)`, `SESSION_COMMANDS` | The pickers' filter; the commands the chat runs itself. |
