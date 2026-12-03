@@ -201,11 +201,15 @@ export function tests(runs, prs) {
 }
 
 /** The ticket view's status line, from model()'s entry `w` and its PRs (gitea.py): the clones it is live in (Start
- *  work's first), the PR that matters (an open one, else the first) and how many others, and its latest test (tests()). */
+ *  work's first), the PR that matters (an open one, else the first) and how many others. */
 export function glance(w, prs) {
   const pr = (prs || []).find((p) => p.state === "open") || prs?.[0] || null;
-  return { live: (w?.folders || []).filter((f) => f.live), pr, more: Math.max(0, (prs?.length || 0) - 1), test: tests(w?.runs, prs)[0] || null };
+  return { live: (w?.folders || []).filter((f) => f.live), pr, more: Math.max(0, (prs?.length || 0) - 1) };
 }
+
+/** True for a build.py run (journal or going on), not a regression suite (sanity, buildbot): the Work section folds
+ *  them under their own heading. */
+export const isBuildRun = (r) => (r.kind === "run" || r.kind === "running") && shortCmd(r.cmd, Infinity).startsWith("build.py");
 
 /** tests() with each test's repeats folded into its latest (newest first): { ...latest, count, fails }. A journal run
  *  repeats with the same command in the same clone, a buildbot run with the same builder on the same PR; the others
@@ -262,7 +266,7 @@ const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 /** A session entry's reopening: in its cwd when that is in its folder, else `<root>/rom`. */
 export function resume(e) {
   const dir = inside(e.cwd, e.root) ? e.cwd : `${e.root}/rom`;
-  return { dir, script: `cd ${quote(dir)} && source ${quote(`${e.root}/sourceme`)} && pi --session ${quote(e.file || e.session)}` };
+  return { dir, script: `cd ${quote(dir)} && source ${quote(`${e.root}/sourceme`)} && exec pi --session ${quote(e.file || e.session)}` };
 }
 
 // Start work ---------------------------------------------------------------
@@ -322,6 +326,11 @@ export function pick(id, w, reports, host, claims = {}) {
   return { root: null, clone, path: `${e.report.home}/${clone}`, state: [...new Set(why)].join(", ") || "no clone" };
 }
 
+/** The clones ("<host>:<root>") ticket `id` claims on machines other than `host`: Start work there moves the ticket,
+ *  freeing them (unless the form's "Free" is off). */
+export const claimedElsewhere = (claims, id, host) =>
+  Object.keys(claims || {}).filter((k) => claims[k] === String(id) && !k.startsWith(`${host}:`));
+
 /** The machine Start work suggests among `hosts` (in order; the laptop first): the ticket's clone, else a free one
  *  it was worked on, else any free one, else a new clone on the first answering, else the first; { host, ...pick() }
  *  or null. */
@@ -359,10 +368,11 @@ export function piModes(c, e, host, root) {
 }
 
 /** Pi's start, from the folder: resume session entry `e` in its cwd, fork it into rom (its file, else its id),
- *  or a fresh session named "#id subject". */
+ *  or a fresh session named "#id subject". `exec`: Pi must be the terminal's foreground process (pi-chat matches
+ *  its pid), which bash only does by itself for a plain `&&` list (not after the update's `;`). */
 export function piStart(mode, e, id, subject) {
-  if (mode === "resume") return `cd ${quote(resume(e).dir)} && pi --session ${quote(e.session)}`;
-  return `cd rom && pi ${mode === "fork" ? `--fork ${quote(e.file || e.session)} ` : ""}--name ${quote(`#${id} ${subject}`)}`;
+  if (mode === "resume") return `cd ${quote(resume(e).dir)} && exec pi --session ${quote(e.session)}`;
+  return `cd rom && exec pi ${mode === "fork" ? `--fork ${quote(e.file || e.session)} ` : ""}--name ${quote(`#${id} ${subject}`)}`;
 }
 
 // shortcut: the work andromeda remote, as dotfiles-fleet's; pass it in if another one appears.

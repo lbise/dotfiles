@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { EMPTY, branchName, branchTicket, glance, grouped, isRun, laptopOf, sanityEnded, ticketAt, listed, merge, model, onTicket, pick, piModes, piStart, plan, prRepos, refusal, resume, settle, shortCmd, startScript, suggest, tests, ticketOf, ticketSpaces, unsaved, where } from "./work.js";
+import { EMPTY, branchName, branchTicket, claimedElsewhere, glance, grouped, isBuildRun, isRun, laptopOf, sanityEnded, ticketAt, listed, merge, model, onTicket, pick, piModes, piStart, plan, prRepos, refusal, resume, settle, shortCmd, startScript, suggest, tests, ticketOf, ticketSpaces, unsaved, where } from "./work.js";
 
 const repos = (rom, apps = "to4/master") => [{ name: "top", branch: "master" }, { name: "apps", branch: apps }, { name: "rom", branch: rom }];
 const folder = (path, rom, extra = {}) => ({ name: path.split("/").pop(), path, repos: repos(rom, extra.apps), runs: extra.runs || [], sanity: extra.sanity || null });
@@ -114,7 +114,7 @@ test("a command, short", () => {
 
 test("a session reopens in its cwd when in the folder, else in rom", () => {
   assert.deepEqual(resume({ root: "/h/andromeda", cwd: "/h/andromeda/apps", session: "s1" }),
-    { dir: "/h/andromeda/apps", script: "cd '/h/andromeda/apps' && source '/h/andromeda/sourceme' && pi --session 's1'" });
+    { dir: "/h/andromeda/apps", script: "cd '/h/andromeda/apps' && source '/h/andromeda/sourceme' && exec pi --session 's1'" });
   assert.equal(resume({ root: "/h/andromeda", cwd: "/h/andromeda-2", session: "s1" }).dir, "/h/andromeda/rom");
   // By its file when known: an id is looked up from the current folder only.
   assert.ok(resume({ root: "/h/a", cwd: "/h/a", session: "s1", file: "/s/f.jsonl" }).script.endsWith("pi --session '/s/f.jsonl'"));
@@ -193,7 +193,7 @@ test("start work: the script, quoted; case 1 only Pi", () => {
   const s = startScript(a, { id: "12", subject: `it's "$(echo pwned)"`, env: "to4", branch: "12-dmtx-x", case: 0 });
   assert.equal(s, `cd '/h/and'\\''romeda' && source sourceme && git pull && python3 swcmp.py extract 'to4' --force && `
     + `if git -C rom show-ref --verify --quiet refs/heads/'12-dmtx-x'; then git -C rom checkout '12-dmtx-x'; else git -C rom checkout -b '12-dmtx-x'; fi && `
-    + `cd rom && pi --name '#12 it'\\''s "$(echo pwned)"'`);
+    + `cd rom && exec pi --name '#12 it'\\''s "$(echo pwned)"'`);
   // bash -n parses it, and the quoted words come back as they were.
   execFileSync("bash", ["-n", "-c", s]);
   assert.equal(execFileSync("bash", ["-c", `printf %s ${s.split("pi --name ")[1]}`]).toString(), `#12 it's "$(echo pwned)"`);
@@ -203,11 +203,11 @@ test("start work: the script, quoted; case 1 only Pi", () => {
   assert.ok(c.startsWith("git clone git@ch03git.phonak.com:andromeda/top.git '/h/andromeda-2' && cd '/h/andromeda-2' && source sourceme && python3 swcmp.py login && git pull && python3 swcmp.py extract 'to4' --force && "), c);
   execFileSync("bash", ["-n", "-c", c]);
   assert.equal(startScript(folder("/r", "12-old"), { id: "12", subject: "s", env: "to4", branch: "12-old", case: 1 }),
-    "cd '/r' && source sourceme && cd rom && pi --name '#12 s'");
+    "cd '/r' && source sourceme && cd rom && exec pi --name '#12 s'");
   // The machine's update script first: it stops at its first failing line (not only the last counts), the terminal
   // waits for Enter, then work starts anyway.
   const u = startScript({ path: "/r" }, { id: "12", subject: "s", branch: "12-old", case: 1, update: "echo one # it's\nfalse\necho two\n" });
-  assert.equal(u, `bash -ec 'echo one # it'\\''s\nfalse\necho two' || read -rp 'Update failed. Enter: start work anyway ' _; cd '/r' && source sourceme && cd rom && pi --name '#12 s'`);
+  assert.equal(u, `bash -ec 'echo one # it'\\''s\nfalse\necho two' || read -rp 'Update failed. Enter: start work anyway ' _; cd '/r' && source sourceme && cd rom && exec pi --name '#12 s'`);
   execFileSync("bash", ["-n", "-c", u]);
   const ran = (script) => execFileSync("bash", ["-c", script.replace(/; cd .*/, "; echo next")], { input: "\n", stdio: ["pipe", "pipe", "pipe"] }).toString();
   assert.equal(ran(u), "one\nnext\n");
@@ -238,11 +238,11 @@ test("resume work: how Pi starts", () => {
   assert.deepEqual(piModes(1, e, "h1", "/h/b"), ["fork", "fresh"]);
   assert.deepEqual(piModes(3, e, "h2", "/h/a"), ["fresh"]);
   assert.deepEqual(piModes(0, null, "h1", "/h/a"), ["fresh"]);
-  assert.equal(piStart("resume", e, "12", "s"), "cd '/h/a/rom' && pi --session 's1'");
-  assert.equal(piStart("fork", e, "12", "s"), "cd rom && pi --fork '/s/f'\\''s.jsonl' --name '#12 s'");
-  assert.equal(piStart("fork", { ...e, file: undefined }, "12", "s"), "cd rom && pi --fork 's1' --name '#12 s'");
+  assert.equal(piStart("resume", e, "12", "s"), "cd '/h/a/rom' && exec pi --session 's1'");
+  assert.equal(piStart("fork", e, "12", "s"), "cd rom && exec pi --fork '/s/f'\\''s.jsonl' --name '#12 s'");
+  assert.equal(piStart("fork", { ...e, file: undefined }, "12", "s"), "cd rom && exec pi --fork 's1' --name '#12 s'");
   const s = startScript(folder("/h/a", "to4/master"), { id: "12", subject: "s", env: "to4", branch: "12-b", case: 2, pi: "fork", session: e });
-  assert.ok(s.includes("else git -C rom fetch -q origin '12-b' && git -C rom checkout '12-b'; fi && cd rom && pi --fork"), s);
+  assert.ok(s.includes("else git -C rom fetch -q origin '12-b' && git -C rom checkout '12-b'; fi && cd rom && exec pi --fork"), s);
   execFileSync("bash", ["-n", "-c", s]);
 });
 
@@ -286,15 +286,29 @@ test("start work: another ticket's claimed clone is not free", () => {
     { host: "h1", root: null, clone: "andromeda-2", path: "/h/andromeda-2", state: "on #7, on #8" });
 });
 
-test("glance: live clones, the open PR first, the latest test", () => {
-  const w = { folders: [{ host: "h1", root: "/a", live: false }, { host: "h1", root: "/b", live: true }], runs: [{ kind: "run", t: 100, cmd: "build.py" }] };
-  const prs = [{ state: "merged", number: 1, runs: [] }, { state: "open", number: 2, runs: [{ at: "2026-11-25 18:30", ok: true }] }];
+test("claimedElsewhere: the ticket's clones on other machines", () => {
+  const claims = { "h1:/a": "12", "h1:/b": "7", "h10:/a": "12", "h2:/a": "12" };
+  assert.deepEqual(claimedElsewhere(claims, 12, "h1"), ["h10:/a", "h2:/a"]);
+  assert.deepEqual(claimedElsewhere(claims, "12", "h3"), ["h1:/a", "h10:/a", "h2:/a"]);
+  assert.deepEqual(claimedElsewhere(undefined, "12", "h1"), []);
+});
+
+test("glance: live clones, the open PR first", () => {
+  const w = { folders: [{ host: "h1", root: "/a", live: false }, { host: "h1", root: "/b", live: true }] };
+  const prs = [{ state: "merged", number: 1, runs: [] }, { state: "open", number: 2, runs: [] }];
   const g = glance(w, prs);
   assert.deepEqual(g.live.map((f) => f.root), ["/b"]);
   assert.equal(g.pr.number, 2);
   assert.equal(g.more, 1);
-  assert.equal(g.test.kind, "build"); // 2026 is after t = 100
-  assert.deepEqual(glance(undefined, undefined), { live: [], pr: null, more: 0, test: null });
+  assert.deepEqual(glance(undefined, undefined), { live: [], pr: null, more: 0 });
+});
+
+test("isBuildRun: build.py runs, not sanity nor buildbot", () => {
+  assert.ok(isBuildRun({ kind: "run", cmd: "cd rom && python3 ../build.py -p x" }));
+  assert.ok(isBuildRun({ kind: "running", cmd: "build.py -p x" }));
+  assert.ok(!isBuildRun({ kind: "run", cmd: "python3 sanity.py to4_reg" }));
+  assert.ok(!isBuildRun({ kind: "sanity", name: "to4_reg" }));
+  assert.ok(!isBuildRun({ kind: "build", builder: "to4-dmtx_reg_ub3" }));
 });
 
 test("isRun: build.py and sanity.py runs, not a grep of them nor a heredoc's text", () => {
