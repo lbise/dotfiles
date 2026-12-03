@@ -4,7 +4,7 @@
 
 import { div } from "gpui-kit";
 import { Popup, h_flex, v_flex } from "gpui-base";
-import { exec, nextCommand, run, setShared, settings, shared, theme } from "herdr";
+import { exec, layout, nextCommand, run, setShared, settings, shared, theme } from "herdr";
 import { chatSettings } from "./model/settings.js";
 import { childTask, sentTurn } from "./model/chat.js";
 import { promptWith } from "./model/attach.js";
@@ -48,6 +48,13 @@ const GROW_AFTER = 30;
 const KEPT = 30; // sessions whose scroll and open rows are remembered
 const CODE_AFTER = 16; // a code block drawn plain gets its coloured view this soon after
 const SETTLE = 80; // a chat swapped in by a layout change hears commands once drawn
+
+/** The chat hidden by the layout (a maximized side panel): its commands are gone then. */
+function chatHidden(node = layout()) {
+  if (node?.id === "chat-view") return node.hidden === true;
+  return (node?.children ?? []).some((child) => chatHidden(child));
+}
+
 
 export class ChatView {
   constructor(cx) {
@@ -226,7 +233,7 @@ export class ChatView {
     this.takeFocus(state);
     // A terminal holding the keyboard (Pi just started in it) keeps it from a bare focus(): Herdr hands it over on its own command.
     cx.timer.after(SETTLE, () => {
-      if (this.shown && this.shown.key === pi.key) run("pi-chat.focus");
+      if (this.shown && this.shown.key === pi.key && !chatHidden()) run("pi-chat.focus");
     });
   }
 

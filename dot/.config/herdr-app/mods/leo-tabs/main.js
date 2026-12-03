@@ -74,6 +74,8 @@ export default class Tabs extends View {
     this.scroll = ScrollHandle.new();
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
+    try { this.maxed = JSON.parse(localStorage.getItem("maxed") ?? "{}"); } catch { this.maxed = {}; }
+    if (!this.maxed || typeof this.maxed !== "object" || Array.isArray(this.maxed)) this.maxed = {};
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
   }
 
@@ -100,32 +102,43 @@ export default class Tabs extends View {
     run(e.delta.y > 0 ? "tab.prev" : "tab.next");
   }
 
-  // The side panel is remembered per space: switching shows that space's choice
-  // (closed if it never had one), and opening or closing it records it.
-  syncPanel(space, panel, body, enabled) {
+  // The side panel is remembered per space, and whether it was maximized: switching shows that
+  // space's choice (closed if it never had one), and opening, closing or maximizing it records it.
+  syncPanel(space, panel, body, chat, enabled, cx) {
     if (!space || !panel) return;
     const now = panel.hidden ? null : body?.active ?? null;
+    const max = Boolean(now && chat?.hidden);
     if (space.id !== this.space) {
       const first = this.space === undefined;
       this.space = space.id; this.pending = null;
       if (!(first && !(space.id in this.panels))) {
         const stored = this.panels[space.id] ?? null, want = enabled.includes(stored) ? stored : null;
-        if (want !== now) {
-          this.pending = { want, until: Date.now() + 1000 };
+        const wantMax = Boolean(want && this.maxed[space.id]);
+        if (want !== now || wantMax !== max) {
+          this.pending = { want, wantMax, until: Date.now() + 1000 };
           if (want) { run("layout.select", { stack: "panel-body", child: want }); run("layout.show", { id: "panel" }); }
           else run("layout.hide", { id: "panel" });
+          if (wantMax && !max) this.expand(panel);
+          else if (!wantMax && chat?.hidden) this.restore(panel);
+          if (wantMax) this.focusPanel(want, cx);
           return;
         }
       }
     }
     // Until the restore lands (or something else won), the old state isn't a choice.
     if (this.pending) {
-      if (this.pending.want !== now && Date.now() < this.pending.until) return;
+      if ((this.pending.want !== now || this.pending.wantMax !== max) && Date.now() < this.pending.until) return;
       this.pending = null;
     }
-    if (this.panels[space.id] === now) return;
-    this.panels[space.id] = now;
-    localStorage.setItem("panels", JSON.stringify(this.panels));
+    if (this.panels[space.id] !== now) {
+      this.panels[space.id] = now;
+      localStorage.setItem("panels", JSON.stringify(this.panels));
+    }
+    if (Boolean(this.maxed[space.id]) !== max) {
+      if (max) this.maxed[space.id] = true;
+      else delete this.maxed[space.id];
+      localStorage.setItem("maxed", JSON.stringify(this.maxed));
+    }
   }
 
   /** Shows Redmine ticket `ref` in the Tickets panel (shared "tickets.open", read by the panel's copy when it starts,
@@ -156,12 +169,15 @@ export default class Tabs extends View {
     if (!panel || !chat) return;
     if (chat.hidden) this.restore(panel);
     else if (panel.hidden) return;
-    else {
-      setShared(MAX, { px: panel.size?.px || 368 });
-      run("layout.hide", { id: "chat-view" });
-      run("layout.resize", { id: "panel", weight: 1 });
-    }
+    else this.expand(panel);
     this.focusPanel(find(root, "panel-body")?.active, cx);
+  }
+
+  /** The panel across the work area, the chat hidden; its side width kept for the restore. */
+  expand(panel) {
+    if (panel.size?.px) setShared(MAX, { px: panel.size.px });
+    run("layout.hide", { id: "chat-view" });
+    run("layout.resize", { id: "panel", weight: 1 });
   }
 
   restore(panel) {
@@ -179,7 +195,8 @@ export default class Tabs extends View {
   focusWork(cx) {
     cx.timer.after(SETTLE_MS, () => {
       const pane = focused()?.pane;
-      if (find(layout(), "chat-view")?.active === "chat-panel") run("pi-chat.focus");
+      const chat = find(layout(), "chat-view");
+      if (chat?.active === "chat-panel" && !chat.hidden) run("pi-chat.focus");
       else if (pane) run("pane.focus", { pane });
     });
   }
@@ -195,9 +212,11 @@ export default class Tabs extends View {
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
-    // Another tab picked (a click, a key, another space) while a panel is maximized: the panel
-    // goes back to its side so the tab shows, and the tab gets the keyboard.
-    if (this.selected && selected && selected !== this.selected && find(layout(), "chat-view")?.hidden) {
+    // Another tab picked in this space (a click, a key) while a panel is maximized: the panel
+    // goes back to its side so the tab shows, and the tab gets the keyboard. Another space
+    // shows its own panel state (syncPanel).
+    const switched = Boolean(space) && this.space !== undefined && space.id !== this.space;
+    if (!switched && this.selected && selected && selected !== this.selected && find(layout(), "chat-view")?.hidden) {
       this.restore(find(layout(), "panel"));
       this.focusWork(cx);
     }
@@ -239,7 +258,7 @@ export default class Tabs extends View {
     const panel = find(root, "panel"), body = find(root, "panel-body");
     const ticket = spaceTicket();
     const enabled = shared("workspace.panels") ?? ["files", "changes"];
-    this.syncPanel(space, panel, body, [...enabled, ...MINE]);
+    this.syncPanel(space, panel, body, find(root, "chat-view"), [...enabled, ...MINE], cx);
     // Never an empty work area: the chat comes back once the maximized panel closes.
     if (panel?.hidden && find(root, "chat-view")?.hidden) this.restore(panel);
     // Icons only, named by their tooltip: the tabs get the room.
