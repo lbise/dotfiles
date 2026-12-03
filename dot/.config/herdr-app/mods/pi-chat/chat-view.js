@@ -128,6 +128,7 @@ export class ChatView {
     if ((shown ? pi.key : "") !== (this.shown ? this.shown.key : "")) {
       if (this.shown) this.leave(this.shown, cx);
       if (shown) this.arrive(pi, cx);
+      this.composer.switchTo(shown ? pi.key : null);
       this.shown = shown ? pi : null;
     }
     if (!shown) return;

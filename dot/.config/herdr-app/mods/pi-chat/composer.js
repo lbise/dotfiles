@@ -32,6 +32,11 @@ export class Composer {
     this.closedAt = 0;
     this.paths = new PathMenu(); // the paths a Tab could not choose between
     this.files = []; // attached, staged on this computer: { rel, name, image }
+    // Files belong to the Pi they were attached for, as the text does (draft.js).
+    this.owner = null; // the shown Pi's key
+    this.keptFiles = new Map(); // Pi key -> its files while another Pi is shown
+    this.staging = []; // { owner, how }: attachments still being copied
+    this.sendQueued = false; // Enter came while attaching: send once the files are in
     this.clearedAt = 0; // the last Ctrl+C that emptied the box
     // A paste with no text: a picture or files copied in Explorer.
     this.input.on("paste_other", (_event, cx) => this.attach("paste", [], cx));
@@ -83,6 +88,10 @@ export class Composer {
     if (items.length) return this.accept(items[Math.min(this.slash.index, items.length - 1)], cx);
     const text = this.input.value().trim();
     const files = this.files;
+    if (this.pending().length) {
+      this.sendQueued = true;
+      return cx.notify();
+    }
     if (!text && !files.length) return;
     const session = files.length ? null : sessionCommand(text);
     if (session) {
@@ -96,14 +105,42 @@ export class Composer {
 
   /** Adds files to the message: from the clipboard, a file dialog, or dropped paths. */
   attach(how, paths, cx) {
+    const job = { owner: this.owner, how };
+    this.staging.push(job);
+    cx.notify();
     cx.spawn(async (cx) => {
+      let staged = [];
       try {
-        this.files = [...this.files, ...(await stageFiles(how, paths))];
+        staged = await stageFiles(how, paths);
       } catch (err) {
         this.chat.say(`Could not attach: ${err instanceof Error ? err.message : err}`, cx);
       }
+      if (!this.staging.includes(job)) return; // cancelled (Ctrl+C)
+      this.staging = this.staging.filter((other) => other !== job);
+      // Another Pi may be shown by now: the files go to the one they were attached for.
+      if (job.owner === this.owner) this.files = [...this.files, ...staged];
+      else if (staged.length) this.keptFiles.set(job.owner, [...(this.keptFiles.get(job.owner) || []), ...staged]);
+      if (this.sendQueued && job.owner === this.owner && !this.pending().length) {
+        this.sendQueued = false;
+        this.enter(cx);
+      }
       cx.notify();
     });
+  }
+
+  /** The chat shows another Pi (null: none): the box takes that Pi's files and keeps these for theirs. */
+  switchTo(key) {
+    if (key === this.owner) return;
+    this.sendQueued = false;
+    if (this.files.length) this.keptFiles.set(this.owner, this.files);
+    this.owner = key;
+    this.files = this.keptFiles.get(key) || [];
+    this.keptFiles.delete(key);
+  }
+
+  /** What is still being attached for the shown Pi. */
+  pending() {
+    return this.staging.filter((job) => job.owner === this.owner);
   }
 
   detach(rel, cx) {
@@ -148,6 +185,22 @@ export class Composer {
                 .on_click((_event, cx) => this.detach(file.rel, cx))
                 .child(icon("close", 12)),
             ),
+        ),
+      )
+      .children(
+        this.pending().map((job, index) =>
+          h_flex()
+            .id(`pi-chat-staging-${index}`)
+            .h(40)
+            .px(10)
+            .gap(6)
+            .items_center()
+            .rounded(8)
+            .bg(t.raised)
+            .text_size(12.5)
+            .text_color(t.muted)
+            .child(icon("spinner", 13).spin(900))
+            .child(`${job.how === "paste" ? "Pasting" : "Attaching"}…${this.sendQueued ? " Sends when done." : ""}`),
         ),
       );
   }
@@ -261,6 +314,8 @@ export class Composer {
     this.clearedAt = Date.now();
     this.set("");
     this.files = [];
+    this.staging = this.staging.filter((job) => job.owner !== this.owner);
+    this.sendQueued = false;
     this.paths.close();
     cx.notify();
   }
@@ -446,7 +501,7 @@ export class Composer {
         this.chat.stop(cx);
       })
       .on_drop((event, cx) => this.attach("drop", event.paths, cx))
-      .when(this.files.length, (el) => el.child(this.chips(t)))
+      .when(this.files.length > 0 || this.pending().length > 0, (el) => el.child(this.chips(t)))
       .child(takeKeys(div().w_full(), Boolean(slash || paths), (key, cx) => (slash ? this.slashKey(key, cx) : paths ? this.pathKey(key, cx) : this.fieldKey(key, cx))).child(Textarea.new(this.input).w_full().text_size(15).text_color(t.foreground)))
       .child(h_flex().mt(8).gap(2).items_center().child(this.plus(t)).children(this.pickers(t, state)).child(div().flex_1()).child(h_flex().gap(6).children(this.buttons(t, working))));
     // The popovers hang from a line along the box's top edge.
