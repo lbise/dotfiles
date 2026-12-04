@@ -36,6 +36,9 @@ SYSTEM_PKGS=(
     xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
     qt5-wayland qt6-wayland
     polkit-kde-agent
+    # Login keyring (unlocked by SDDM's PAM) that gcr-ssh-agent keeps SSH
+    # key passphrases in, so herdr-core's BatchMode ssh works after a reboot
+    gnome-keyring gcr-4
     # Audio
     pipewire pipewire-alsa pipewire-pulse wireplumber
     # Network: NetworkManager with its default Wi-Fi backend
@@ -173,6 +176,10 @@ enable_user_services() {
         echo "elephant not installed, skipping its user service"
     fi
     xdg-user-dirs-update
+    # gcr's agent replaces OpenSSH's: it unlocks keys from the login keyring.
+    # uwsm/env points the session's SSH_AUTH_SOCK at it.
+    systemctl --user disable --now ssh-agent.socket ssh-agent.service 2>/dev/null || true
+    systemctl --user enable --now gcr-ssh-agent.socket
 }
 
 install_fonts() {

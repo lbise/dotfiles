@@ -2,3 +2,11 @@
 
 # Ensure system scripts are in the path
 export PATH=$HOME/.scripts/system:$PATH
+
+# Use gcr's ssh-agent (setup_arch.sh): it unlocks passphrase keys from the
+# login keyring, so herdr-core's BatchMode ssh works after a reboot without
+# `hc machine login`. Overrides environment.d's ssh-agent.socket, which stays
+# the default on machines without gcr (WSL, Ubuntu).
+if [ -S "$XDG_RUNTIME_DIR/gcr/ssh" ]; then
+    export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/gcr/ssh"
+fi
