@@ -72,20 +72,35 @@ sends wheel input to an app that supports it. A dot on the chevron means an app
 needs attention. The network applet and the input method are hidden because
 the bar covers them; edit `hiddenIds` in `Tray.qml` to change the list.
 
-Click the CPU icon to open System. It shows uptime under the title, then
-processor usage and load, CPU and GPU temperatures, RAM and swap, and one
-section per physical drive. A drive section is titled with the model and shows
+Click the CPU icon to open System. It shows uptime under the title, then the
+processor, memory, one section per GPU and one per physical drive.
+
+The processor section is titled with the CPU model and its temperature, with
+cores, threads, L3 cache and top clock from `lscpu`, then usage (with the
+average current clock) and load. Memory lists the modules (count, size, type,
+speed, slots used, maker and part number) from the DMI properties that udev
+exposes on `/sys/devices/virtual/dmi/id` (systemd 253 or newer, no root
+needed), then RAM and swap. Each GPU section is titled with the model and
+temperature, then the card maker, driver and PCIe link (from `lspci` and
+sysfs), usage with clock, power and fan, and VRAM. AMD readings come from
+amdgpu's sysfs and hwmon files, NVIDIA readings from `nvidia-smi`, which is
+skipped while the card is runtime-suspended so opening the popup does not wake
+it. An integrated GPU is marked as such, sorted last, and leaves out power
+(an APU's sensor reads the whole package). GPU readings refresh every 2
+seconds; the hardware description is read once.
+
+A drive section is titled with the model and shows
 its temperature, then transport, SSD or HDD, size and device name. Each mounted
 filesystem on it gets a usage bar labelled with its mount points, including
 ones behind LUKS or LVM. Swap partitions and unmounted partitions are listed
 below the bars. The drive holding `/` comes first. Loop and zram devices are
 left out, and so are network and other mounts without a block device.
-Usage, RAM and load refresh every second and drives and temperatures every
+Usage, RAM and load refresh every second and drives and CPU temperature every
 5 seconds, only while the popup is open. Usage needs two samples, so it shows
 "…" for the first second. RAM is total minus `MemAvailable`. Load is the 1 minute
-average divided by the core count, so a full bar means every core is busy; the
-5 and 15 minute averages are listed below it. Readings come from `/proc`, the
-temperatures from `/sys/class/hwmon` (`k10temp`/`coretemp` and `amdgpu`),
+average divided by the thread count, so a full bar means every core is busy; the
+5 and 15 minute averages are listed below it. Readings come from `/proc`, the CPU
+temperature from `/sys/class/hwmon` (`k10temp`/`coretemp`),
 drive temperatures from the hwmon device under `/sys/block/<drive>/device`
 (`nvme`, or `drivetemp` for SATA once that module is loaded), and drives from
 `lsblk`. A temperature is hidden when its sensor is missing.

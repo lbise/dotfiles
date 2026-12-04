@@ -24,10 +24,89 @@ const tests = {
     assert.deepEqual(Model.sections("", 3), ["", "", ""])
   },
 
-  "hwmon temperatures cover cpu and gpu only"() {
-    assert.deepEqual(Model.temperatures("nvme 47850\nk10temp 61875\namdgpu 47000\nacpitz 16800\n"),
-      { cpu: 61.875, gpu: 47 })
-    assert.deepEqual(Model.temperatures(""), { cpu: -1, gpu: -1 })
+  "hwmon temperature picks the cpu sensor"() {
+    assert.equal(Model.cpuTemperature("nvme 47850\namdgpu 47000\nk10temp 61875\nacpitz 16800\n"), 61.875)
+    assert.equal(Model.cpuTemperature("amdgpu 47000"), -1)
+  },
+
+  "lscpu describes the processor, nested or flat"() {
+    const nested = JSON.stringify({ lscpu: [
+      { field: "CPU(s):", data: "16" },
+      { field: "Model name:", data: "AMD Ryzen 7 7800X3D 8-Core Processor", children: [
+        { field: "Core(s) per socket:", data: "8" },
+        { field: "Socket(s):", data: "1" },
+        { field: "CPU max MHz:", data: "5053.3770" }
+      ] },
+      { field: "Caches (sum of all):", data: null, children: [{ field: "L3:", data: "96 MiB (1 instance)" }] },
+      { field: "L3 cache:", data: "96 MiB (1 instance)" }
+    ] })
+    const info = Model.cpuInfo(nested)
+    assert.deepEqual(info, { model: "AMD Ryzen 7 7800X3D", cores: 8, threads: 16, maxMhz: 5053.377, l3: "96 MiB" })
+    assert.equal(Model.cpuSummary(info), "8C / 16T · 96 MiB L3 · up to 5.05 GHz")
+
+    const flat = Model.cpuInfo(JSON.stringify({ lscpu: [
+      { field: "CPU(s):", data: "4" },
+      { field: "Model name:", data: "Intel(R) Core(TM) i5-6500 CPU @ 3.20GHz" },
+      { field: "Core(s) per socket:", data: "4" }
+    ] }))
+    assert.equal(flat.model, "Intel Core i5-6500")
+    assert.equal(Model.cpuSummary(flat), "4C / 4T")
+    assert.equal(Model.cpuInfo("not json"), null)
+    assert.equal(Model.averageFrequency("4000000\n5000000\n\n"), 4500)
+  },
+
+  "udev dmi properties describe the memory modules"() {
+    const dimm = (n, extra) => Object.entries(Object.assign({
+      SIZE: 16 * GiB, TYPE: "DDR5", CONFIGURED_SPEED_MTS: "6000", SPEED_MTS: "6000",
+      MANUFACTURER: "G.SKILL", PART_NUMBER: "F5-6000J3038F16G"
+    }, extra)).map(([k, v]) => `MEMORY_DEVICE_${n}_${k}=${v}`).join("\n")
+    const empty = n => `MEMORY_DEVICE_${n}_PRESENT=0\nMEMORY_DEVICE_${n}_TYPE=Unknown`
+    const text = ["MEMORY_ARRAY_MAX_CAPACITY=1", empty(0), dimm(1), empty(2), dimm(3)].join("\n")
+    assert.equal(Model.memorySummary(Model.memoryModules(text)),
+      "2 × 16 GiB DDR5-6000 · 2 of 4 slots\nG.SKILL F5-6000J3038F16G")
+
+    const mixed = [dimm(0), dimm(1, { SIZE: 8 * GiB, MANUFACTURER: "Unknown", PART_NUMBER: "Unknown", TYPE: "Unknown" })].join("\n")
+    assert.equal(Model.memorySummary(Model.memoryModules(mixed)),
+      "1 × 16 GiB DDR5-6000 · 2 of 2 slots\nG.SKILL F5-6000J3038F16G\n1 × 8 GiB 6000 MT/s")
+    assert.equal(Model.memoryModules(""), null)
+    assert.equal(Model.memorySummary(null), "")
+  },
+
+  "gpus merge lspci, sysfs and nvidia-smi, discrete first"() {
+    const list = Model.gpuList([
+      "0000:10:00.0|amdgpu|0|16.0 GT/s PCIe|16|0x1002||10:00.0 \"VGA compatible controller\" "
+        + "\"Advanced Micro Devices, Inc. [AMD/ATI]\" \"Raphael [Radeon 610M]\" -rcb -p00 "
+        + "\"Gigabyte Technology Co., Ltd\" \"Device d000\"",
+      "0000:01:00.0|nvidia|1|16.0 GT/s PCIe|16|0x10de||01:00.0 \"VGA compatible controller\" "
+        + "\"NVIDIA Corporation\" \"GA102 [GeForce RTX 3080]\" -ra1 -p00 \"ASUSTeK Computer Inc.\" \"Device 87b0\"",
+      "0000:03:00.0|amdgpu|1|32.0 GT/s PCIe|16|0x1002|1|",
+      ""
+    ].join("\n"))
+    assert.equal(list.length, 3)
+    assert.equal(list[0].integrated, true)
+    assert.equal(list[2].integrated, false)
+    assert.equal(list[2].vendor, "AMD")
+
+    const readings = Model.gpuReadings([
+      "slot 0000:10:00.0", "gpu_busy_percent 12", "mem_info_vram_total 536870912",
+      "mem_info_vram_used 26843545", "temp1_input 50000", "power1_input 32460000", "freq1_input 600000000",
+      "slot 0000:01:00.0", "slot 0000:03:00.0", "mem_info_vram_total 17179869184"
+    ].join("\n"), "00000000:01:00.0, NVIDIA GeForce RTX 3080, 620.73.04, 10240, 4922, 95, 58, 262.97, 340.00, 1920, 2100, [N/A]\n")
+    const [radeon, rtx, igpu] = Model.gpus(list, readings)
+
+    assert.equal(rtx.name, "GeForce RTX 3080")
+    assert.equal(rtx.vramTotal, 10 * GiB)
+    assert.equal(rtx.busy, 0.95)
+    assert.equal(rtx.fan, undefined)
+    assert.equal(Model.gpuSummary(rtx), "ASUS · NVIDIA 620.73.04 · PCIe 4.0 x16")
+    assert.equal(Model.gpuDetail(rtx), "1920 of 2100 MHz · 263 of 340 W")
+    assert.equal(radeon.slot, "0000:03:00.0")
+    assert.equal(Model.gpuSummary(radeon), "AMD · amdgpu · PCIe 5.0 x16")
+    assert.equal(igpu.name, "Radeon 610M")
+    assert.equal(igpu.temperature, 50)
+    assert.equal(igpu.busy, 0.12)
+    assert.equal(Model.gpuSummary(igpu), "Integrated · AMD · amdgpu")
+    assert.equal(Model.gpuDetail(igpu), "600 MHz")
   },
 
   "sizes pick a readable unit"() {

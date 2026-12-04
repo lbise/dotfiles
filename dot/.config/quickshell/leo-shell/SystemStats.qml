@@ -4,7 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import "SystemStatsModel.js" as Model
 
-// Processor, memory and per-drive disk readings. Data is read once a second, and only
+// Processor, memory, per-GPU and per-drive readings. Data is read once a second, and only
 // while the popup is open.
 BarButton {
   id: root
@@ -46,7 +46,7 @@ BarButton {
     popupId: "sys"
     anchorItem: root
     align: "right"
-    cardWidth: 330
+    cardWidth: 360
     maxBodyHeight: 820
     title: "System"
     subtitle: stats.uptime !== "" ? "Up " + stats.uptime : ""
@@ -58,19 +58,33 @@ BarButton {
       }
     ]
 
+    // Named after the CPU model once lscpu has answered, with its temperature.
     Section {
-      title: "Processor"
+      title: stats.cpuInfo ? stats.cpuInfo.model : "Processor"
+      named: stats.cpuInfo !== null
+      status: stats.cpuTemperature >= 0 ? root.degrees(stats.cpuTemperature) : ""
+      statusTone: stats.cpuTemperature >= 0 ? root.temperatureTone(stats.cpuTemperature, 80, 90) : ""
+
+      Label {
+        Layout.fillWidth: true
+        visible: text !== ""
+        text: Model.cpuSummary(stats.cpuInfo)
+        muted: true
+        small: true
+        wrapMode: Text.Wrap
+      }
 
       Meter {
         label: "Usage"
         value: stats.cpuUsage < 0 ? "…" : root.percent(stats.cpuUsage)
         fraction: Math.max(0, stats.cpuUsage)
+        detail: stats.cpuFrequency > 0 ? Model.ghz(stats.cpuFrequency) + " average clock" : ""
         tone: stats.cpuUsage < 0 ? "" : root.usageTone(stats.cpuUsage)
       }
 
       Meter {
         visible: stats.load !== null
-        label: stats.cores > 0 ? "Load · " + stats.cores + " cores" : "Load"
+        label: stats.cores > 0 ? "Load · " + stats.cores + " threads" : "Load"
         value: stats.load ? Model.load(stats.load.one) : ""
         fraction: root.loadFraction
         detail: stats.load ? Model.load(stats.load.five) + " over 5 min · "
@@ -80,29 +94,17 @@ BarButton {
     }
 
     Section {
-      title: "Temperatures"
-      visible: stats.cpuTemperature >= 0 || stats.gpuTemperature >= 0
-
-      Meter {
-        visible: stats.cpuTemperature >= 0
-        label: "CPU"
-        value: root.degrees(stats.cpuTemperature)
-        fraction: stats.cpuTemperature / 100
-        tone: root.temperatureTone(stats.cpuTemperature, 80, 90)
-      }
-
-      Meter {
-        visible: stats.gpuTemperature >= 0
-        label: "GPU"
-        value: root.degrees(stats.gpuTemperature)
-        fraction: stats.gpuTemperature / 100
-        tone: root.temperatureTone(stats.gpuTemperature, 80, 90)
-      }
-    }
-
-    Section {
       title: "Memory"
       visible: root.memory !== null
+
+      Label {
+        Layout.fillWidth: true
+        visible: text !== ""
+        text: Model.memorySummary(stats.memoryModules)
+        muted: true
+        small: true
+        wrapMode: Text.Wrap
+      }
 
       Meter {
         label: "RAM"
@@ -120,6 +122,53 @@ BarButton {
         detail: root.memory && root.memory.swapTotal
           ? Model.gib(root.memory.swapUsed) + " of " + Model.gib(root.memory.swapTotal) : ""
         tone: root.usageTone(root.swapFraction)
+      }
+    }
+
+    // One section per GPU, discrete cards first. Meters appear only for the
+    // readings the driver gives (amdgpu sysfs or nvidia-smi).
+    Repeater {
+      model: stats.gpus.length
+
+      Section {
+        id: gpu
+
+        required property int index
+        readonly property var entry: stats.gpus[index] || ({ name: "", vendor: "" })
+        readonly property bool hasTemperature: entry.temperature !== undefined && entry.temperature > 0
+        readonly property real vramFraction: entry.vramTotal ? (entry.vramUsed || 0) / entry.vramTotal : 0
+
+        title: entry.name || entry.vendor || "GPU"
+        named: true
+        status: hasTemperature ? root.degrees(entry.temperature) : ""
+        statusTone: hasTemperature ? root.temperatureTone(entry.temperature, 80, 90) : ""
+
+        Label {
+          Layout.fillWidth: true
+          text: Model.gpuSummary(gpu.entry)
+          muted: true
+          small: true
+          wrapMode: Text.Wrap
+        }
+
+        Meter {
+          visible: gpu.entry.busy !== undefined
+          label: "Usage"
+          value: root.percent(gpu.entry.busy || 0)
+          fraction: gpu.entry.busy || 0
+          detail: Model.gpuDetail(gpu.entry)
+          tone: root.usageTone(gpu.entry.busy || 0)
+        }
+
+        Meter {
+          visible: gpu.entry.vramTotal > 0
+          label: gpu.entry.integrated ? "VRAM · reserved" : "VRAM"
+          value: root.percent(gpu.vramFraction)
+          fraction: gpu.vramFraction
+          detail: gpu.entry.vramTotal > 0
+            ? Model.size(gpu.entry.vramUsed || 0) + " of " + Model.size(gpu.entry.vramTotal) : ""
+          tone: root.usageTone(gpu.vramFraction)
+        }
       }
     }
 
