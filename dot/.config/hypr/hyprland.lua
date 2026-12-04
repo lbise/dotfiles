@@ -125,6 +125,10 @@ hl.config({
         focus_on_activate        = true,
         anr_missed_pings         = 3,
     },
+
+    -- Don't flip the monitor into HDR when an HDR-capable app (Blender) goes fullscreen:
+    -- the LG re-syncs (blank + hotplug) and SDR content looks dimmer in HDR mode.
+    render = { cm_auto_hdr = 0 },
 })
 
 -- https://wiki.hypr.land/Configuring/Advanced-and-Cool/Animations/
