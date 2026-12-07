@@ -124,9 +124,10 @@ test("re-bill in dollars, and in credits on Copilot", () => {
 });
 
 test("cold cache notice", () => {
-  const idle = cacheNotice({ reason: "idle", tokens: 150000, usd: 0.75, since: 0 }, "github-copilot", 47 * 60000);
-  assert.equal(idle.title, "This session's cache expired");
-  assert.match(idle.text, /^Its last request was 47m ago; .* all 150k tokens again at full price: ≈ \$0\.75 \(75 credits\)\./);
-  const model = cacheNotice({ reason: "model", tokens: 150000, usd: 0.75, since: null }, "anthropic", 0);
-  assert.match(model.text, /^Switching models starts without a cache\. .*≈ \$0\.75\. /);
+  const idle = cacheNotice({ reason: "idle", tokens: 150000, usd: 0.75, since: 0 }, "github-copilot");
+  assert.equal(idle.title, "Cache expired");
+  assert.equal(idle.text, "The next prompt costs ≈ $0.75 (75 credits).");
+  const model = cacheNotice({ reason: "model", tokens: 150000, usd: 0.75, since: null }, "anthropic");
+  assert.equal(model.title, "No cache on this model");
+  assert.equal(model.text, "The next prompt costs ≈ $0.75.");
 });

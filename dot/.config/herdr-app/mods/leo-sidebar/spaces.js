@@ -3,7 +3,7 @@
 // A machine in trouble with no space shown gets a card of its own, which can be
 // put away until its state changes. The server button in the header picks which
 // machines' spaces and agents show (shared "leo-sidebar.hidden"). Click to switch, right-click for the space menu, drag to reorder (within a
-// machine, as Herdr allows).
+// machine, as Herdr allows). The + beside it asks which machine the new space goes on.
 // props.view "work" (layouts/leo-tickets.json) is the leaner Work list: the same cards, each with the
 // agents of its space nested as rows (program tile, name over its folder, status; click one to focus it), no colour tile. A space named "#id subject"
 // (the Tickets mod names ticket spaces so) shows the id small; its branch is left out, it names the ticket.
@@ -11,7 +11,7 @@
 
 import { div } from "gpui-kit";
 import { Popover, h_flex, v_flex } from "gpui-base";
-import { agents, openOverlay, panes, run, setAgentOrder, setShared, shared, spaces, theme } from "herdr";
+import { agents, appHome, openOverlay, panes, run, setAgentOrder, setShared, shared, spaces, theme } from "herdr";
 import { SECTION, agentName, machineLabel, ordered, shortFolder, span } from "./data.js";
 import { ORDER, jumping } from "./jump.js";
 import { hiddenMachines, knownMachines, machineOf, piState, setHidden, stateOf } from "./live.js";
@@ -30,6 +30,7 @@ export class SpacesView {
     this.pressed = null;
     this.over = null;
     this.picking = false;
+    this.adding = false;
     try { this.dismissed = JSON.parse(localStorage.getItem("dismissed") ?? "{}"); } catch { this.dismissed = {}; }
     if (!this.dismissed || typeof this.dismissed !== "object" || Array.isArray(this.dismissed)) this.dismissed = {};
   }
@@ -99,9 +100,7 @@ export class SpacesView {
         .child(this.work ? "Work" : "Spaces")
         .child(h_flex().gap(2).items_center()
         .child(this.machinePicker(t, all, hidden))
-        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("New space")
-          .on_click(() => run("space.new")).child(chrome("plus", 14)))))
+        .child(this.newSpace(t, all, hidden))))
       .child(v_flex().id("lsb-spaces").flex_1().min_h(0).px(10).pb(10).gap(6).overflow_y_scrollbar()
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
         .children([...lone.map((m) => this.machineCard(t, m)), ...sp.map((s, i) => this.card(t, s, i, colors, nest))]));
@@ -109,7 +108,7 @@ export class SpacesView {
 
   // The header's server button: every machine with a check when its spaces and agents show.
   machinePicker(t, all, hidden) {
-    const names = ["", ...new Set([...knownMachines().map((m) => m.name), ...all.map((s) => s.machine), ...hidden].filter(Boolean))];
+    const names = machineNames(all, hidden);
     const button = div().id("machines-pick").size(26).flex_none().flex().items_center().justify_center().rounded(6)
       .when(hidden.size > 0, (el) => el.text_color(t.muted))
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Machines shown")
@@ -127,6 +126,37 @@ export class SpacesView {
             .child(chrome(m ? "server" : "monitor", 12).text_color(t.muted))
             .child(div().flex_1().min_w(0).truncate().font_family(mono()).child(m ? machineLabel(m) : "this computer"))
             .when(n > 0, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(String(n))));
+        })));
+  }
+
+  // The header's +: a menu of machines, the shown space's checked; a pick makes a space there and shows that
+  // machine's spaces if they were hidden. On Windows "this computer" is left out (no Windows shell workflow).
+  newSpace(t, all, hidden) {
+    const names = machineNames(all, hidden).filter((m) => m || !appHome().includes("\\"));
+    const current = all.find((s) => s.active)?.machine ?? "";
+    const button = div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("New space on…")
+      .child(chrome("plus", 14));
+    const NOTE = { connecting: "connecting…", down: "unreachable", login: "needs login" };
+    return Popover.new("new-space-popover").anchor("top_right").open(this.adding)
+      .on_open_change((open, cx) => { this.adding = open; cx.notify(); })
+      .trigger(button)
+      .content(v_flex().mt(4).min_w(220).p(4).rounded(8).border_1().border_color(t.border).bg(t.popover).shadow_md()
+        .child(div().h(24).px(8).flex().items_center().text_size(11.5).text_color(t.dim).child("New space on"))
+        .children(names.map((m) => {
+          const state = stateOf(m || null), ok = state === "ok" || state === "connecting";
+          return h_flex().id(`new-${m || "local"}`).h(28).px(8).gap(8).items_center().rounded(6).text_size(12.5)
+            .text_color(ok ? t.foreground : t.dim)
+            .when(ok, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => {
+              this.adding = false;
+              if (hidden.has(m)) setHidden(m || null, false);
+              run("space.new", { machine: m });
+              cx.notify();
+            }))
+            .child(m === current ? chrome("check", 13).text_color(t.accent) : div().size(13).flex_none())
+            .child(chrome(m ? "server" : "monitor", 12).text_color(t.muted))
+            .child(div().flex_1().min_w(0).truncate().font_family(mono()).child(m ? machineLabel(m) : "this computer"))
+            .when(state !== "ok", (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(NOTE[state])));
         })));
   }
 
@@ -244,6 +274,11 @@ SpacesView.prototype.agentRow = function (t, a, number, cwd) {
       .child(SECTION[a.status] ?? a.status ?? ""))
     .when(Boolean(running), (el) => el.child(div().flex_none().font_family(mono()).text_size(11.5).text_color(t.muted).child(span(Date.now() - turn.startedAt))));
 };
+
+/** Every machine, "" (this computer) first: `hc machine ls`'s, those with spaces and the hidden ones. */
+function machineNames(all, hidden) {
+  return ["", ...new Set([...knownMachines().map((m) => m.name), ...all.map((s) => s.machine), ...hidden].filter(Boolean))];
+}
 
 /** An agent's name in its space's card: the space's own name says nothing there, so the program's instead. */
 function rowName(a, piTitle) {

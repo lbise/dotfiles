@@ -80,8 +80,9 @@ again costs at least $0.10 (`usd`, for `tokens` at the model's cache-write price
 when it declares no cache). `reason` is `idle`: the model's cache lifetime (`promptCache.short`, 5
 minutes for Claude) passed since its last request (`since`, ms: its last reply, or a cache-warming
 refresh of Pi's), or `model`: the session has not used this model yet (`since` null). Models that
-declare no cache lifetime only ever show `model`. The chat shows a card with a Compact button over
-the reply box while it is set and Pi is idle.
+declare no cache lifetime only ever show `model`. The chat shows a card ("Cache expired", or "No cache on this model",
+and what the next prompt costs) with Dismiss and Compact over the reply box while it is set and Pi
+is idle; a dismissed card stays away until `cache` changes.
 
 A turn is one agent run, from a prompt until Pi is idle again (`agent_start` to `agent_settled`): it
 spans every model call and tool call the prompt caused. A tree move ends the shown turn (`turn`

@@ -214,16 +214,11 @@ export function formatRebill(usd, provider) {
  * The cold-cache warning over the reply box.
  * @param {{ reason: "idle"|"model", tokens: number, usd: number, since: number|null }} cache state.json's `cache`.
  * @param {string|null|undefined} provider The model's provider.
- * @param {number} now Epoch ms.
  * @returns {{ title: string, text: string }}
  */
-export function cacheNotice(cache, provider, now) {
-  const title = cache.reason === "model" ? "This model has no cache of this conversation" : "This session's cache expired";
-  const why = cache.reason === "model"
-    ? "Switching models starts without a cache."
-    : `Its last request was ${formatAge(cache.since, now).replace(/^now$/, "just now")}; the provider keeps a cache only minutes.`;
+export function cacheNotice(cache, provider) {
   return {
-    title,
-    text: `${why} The next prompt sends all ${formatTokens(cache.tokens)} tokens again at full price: ≈ ${formatRebill(cache.usd, provider)}. Compacting first sends only a summary and the latest messages.`,
+    title: cache.reason === "model" ? "No cache on this model" : "Cache expired",
+    text: `The next prompt costs ≈ ${formatRebill(cache.usd, provider)}.`,
   };
 }
