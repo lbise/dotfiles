@@ -365,9 +365,10 @@ export default class Tickets extends View {
     cx.notify();
   }
 
-  copy(ticket, cx) {
-    cx.write_to_clipboard(ticket.url);
-    this.copied = ticket.key;
+  /** Copies `url` (a ticket's, or a comment's: `key` "c-<at>"), the button showing Copied for a while. */
+  copy(url, key, cx) {
+    cx.write_to_clipboard(url);
+    this.copied = key;
     cx.timer.after(1500, (cx) => { this.copied = ""; cx.notify(); });
     cx.notify();
   }
@@ -1007,7 +1008,7 @@ export default class Tickets extends View {
     else if (name === "c") this.comment.focus();
     else if (name === "w" && value.me && value.watchers) this.apply(value.watchers.some((w) => w.id === value.me) ? { unwatch: value.me } : { watch: value.me }, cx);
     else if (name === "W" && this.sourceOf(ticket)?.kind === "redmine") this.mainAction(ticket).go(cx);
-    else if (name === "y") this.copy(ticket, cx);
+    else if (name === "y") this.copy(ticket.url, ticket.key, cx);
     else if (name === "b") cx.open_url(ticket.url);
     else return false;
     return true;
@@ -1543,7 +1544,7 @@ export default class Tickets extends View {
         .children(crumbs.flatMap((f, i) => [i ? div().text_color(t.dim).child("/") : null, this.dropdown(t, f, false, "crumb")]).filter(Boolean)))
       .when(!!value?.me && !!value?.watchers, (el) => el.child(iconButton(t, "watch-me", ICON("eye"), watching ? "Watching: stop (w)" : "Watch (w)",
         !this.saving && ((cx) => this.apply(watching ? { unwatch: value.me } : { watch: value.me }, cx)), watching)))
-      .child(iconButton(t, "copy", this.copied === x.key ? PI("check") : ICON("link"), this.copied === x.key ? "Copied" : "Copy link (y)", (cx) => this.copy(x, cx)))
+      .child(iconButton(t, "copy", this.copied === x.key ? PI("check") : ICON("link"), this.copied === x.key ? "Copied" : "Copy link (y)", (cx) => this.copy(x.url, x.key, cx)))
       .child(iconButton(t, "open", ICON("external"), "Open in browser (b)", (cx) => cx.open_url(x.url)))
       .when(!!close, (el) => el.child(iconButton(t, "close-detail", PI("close"), "Close (esc)", close)));
     const assignee = entryOf("assigned_to_id")?.text;
@@ -1724,12 +1725,15 @@ export default class Tickets extends View {
       .sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
     const said = items.flatMap((it, i) => (it.comment ? [i] : []));
     const from = this.allActivity || said.length <= RECENT ? 0 : said[said.length - RECENT];
-    // A comment; pointed at, a reply button at its right quotes it into the comment box.
+    // A comment; pointed at, buttons at its right copy its link and quote it into the comment box.
     const comment = (c) => this.hovered(h_flex().id(`c-${c.at}`).py(10).gap(10).items_start(), `c-${c.at}`)
       .child(avatar(t, c.author, 22).mt(1))
       .child(v_flex().flex_1().min_w(0)
         .child(h_flex().h(22).gap(8).items_center().child(div().font_weight(500).child(c.author)).child(fig(stamp(c.at)))
           .child(div().flex_1())
+          .when(!!c.url, (el) => el.child(iconButton(t, `copy-${c.at}`, this.copied === `c-${c.at}` ? PI("check") : ICON("link"),
+            this.copied === `c-${c.at}` ? "Copied" : "Copy link", (cx) => this.copy(c.url, `c-${c.at}`, cx), false, true)
+            .when(this.hover !== `c-${c.at}` && this.copied !== `c-${c.at}`, (el) => el.invisible())))
           .child(iconButton(t, `quote-${c.at}`, ICON("reply"), "Quote in a reply", (cx) => this.quote(c, cx), false, true)
             .when(this.hover !== `c-${c.at}`, (el) => el.invisible())))
         .when(!!c.replyTo, (el) => el.child(h_flex().mt(4).mb(6).child(h_flex().h(22).px(7).gap(5).items_center().rounded(5).bg(t.surface).text_size(12).text_color(t.muted)

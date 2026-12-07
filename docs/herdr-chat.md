@@ -56,6 +56,7 @@ Pi event announces (a typed draft, entries from other extensions) is picked up w
   "models": [ { "provider": "…", "id": "…", "name": "…" } ],   // what the picker offers and `cycle` steps through: the scope (the chat's last `scope`, else Pi's `enabledModels`), or every model with credentials when there is no scope
   "thinkingLevels": ["off", "minimal", "low", "medium", "high", "xhigh"],  // the levels the current model supports
   "context": { "tokens": 113089, "window": 1000000 },          // each null when unknown (tokens: right after a compaction)
+  "cache": { "reason": "idle", "tokens": 113089, "usd": 0.57, "since": 1794489000000 },  // the next prompt pays for the whole context again, else null; see Prompt cache
   "cost": 1.42,                   // session cost in USD as Pi's built-in footer counts it (messages, compactions, branch summaries), null when unknown
   "git": { "root": "rom", "branch": "dmtx-audit-fixes" },       // null outside a repository
   "usage": [ { "key": "usage-primary", "text": "󰅐 ███░░░░░ 38%", "label": "5h", "percent": 38, "resets": "2h 10m" } ],  // the footer's texts without ANSI, in footer order
@@ -73,6 +74,14 @@ Pi event announces (a typed draft, entries from other extensions) is picked up w
   "error": null                   // last extension error as a short string, for the mod to show; null again once a later inbox command succeeds
 }
 ```
+
+`cache` is set when the provider's prompt cache no longer holds the conversation and sending it
+again costs at least $0.10 (`usd`, for `tokens` at the model's cache-write price, or its input price
+when it declares no cache). `reason` is `idle`: the model's cache lifetime (`promptCache.short`, 5
+minutes for Claude) passed since its last request (`since`, ms: its last reply, or a cache-warming
+refresh of Pi's), or `model`: the session has not used this model yet (`since` null). Models that
+declare no cache lifetime only ever show `model`. The chat shows a card with a Compact button over
+the reply box while it is set and Pi is idle.
 
 A turn is one agent run, from a prompt until Pi is idle again (`agent_start` to `agent_settled`): it
 spans every model call and tool call the prompt caused. A tree move ends the shown turn (`turn`
@@ -273,10 +282,12 @@ when there is none.
 ### `models.json` (extension writes on a `list` request)
 
 ```jsonc
-{ "v": 1, "at": 1794489190038, "items": [ { "provider": "openai", "id": "gpt-6", "name": "GPT 6", "scoped": true, "current": false } ] }
+{ "v": 1, "at": 1794489190038, "items": [ { "provider": "openai", "id": "gpt-6", "name": "GPT 6", "scoped": true, "current": false, "rebill": 0.57 } ] }
 ```
 
 Every model with credentials. `scoped` marks the scope (all false when there is none), `current` the model in use.
+`rebill` is `cache.usd` as it would be on that model (null when that model's cache is warm or the cost
+is small): what the next prompt costs after switching to it.
 
 Pi resolves its scope once, at startup, and gives extensions no way to change it. A `scope` command
 therefore changes what the chat offers and cycles through at once (for every session of this Pi
@@ -339,6 +350,10 @@ when idle, never when hidden.
   time, Pi working or not (back button or Esc to return). A context file, skill or prompt opens to
   its content: front matter as YAML, the rest as markdown. `info.json` is read again every 5 s
   while it shows, so a `/reload` shows.
+- The reply box and Pi's input box share one draft: the chat takes Pi's draft when it comes on
+  screen and hands its own back when it leaves. A draft something else gives Pi while the chat shows
+  (the review mod's Submit, an inbox `draft`) comes into the reply box at the next read: in place of
+  its text when untouched, after it when typed in (`model/draft.js`).
 - Running subagents show in a strip over the reply box. The mod reads at the live pace while any
   subagent runs, also when Pi itself is idle. A finished background subagent shows as one line where
   its completion message stands, and a delegate step opens its subagent.

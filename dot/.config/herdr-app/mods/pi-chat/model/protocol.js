@@ -59,6 +59,7 @@
  * @property {ModelRef[]} models
  * @property {string[]} thinkingLevels
  * @property {{ tokens: number, window: number|null }|null} context
+ * @property {{ reason: "idle"|"model", tokens: number, usd: number, since: number|null }|null} [cache] The next prompt pays for the whole context again; absent from an older extension.
  * @property {number|null} cost
  * @property {{ root: string, branch: string }|null} git
  * @property {Array<{ key: string, text: string, label?: string, percent?: number, resets?: string }>} usage

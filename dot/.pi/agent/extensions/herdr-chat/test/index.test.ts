@@ -207,6 +207,7 @@ test("session start publishes the state and the commands", async () => {
       ],
       thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"],
       context: { tokens: 1200, window: 200000 },
+      cache: null,
       cost: 0.25,
       git: { root: "rom", branch: "main" },
       usage: [{ key: "usage-primary", text: "5h 38%" }],
@@ -272,6 +273,24 @@ test("scope narrows the models, is saved as enabledModels, and lists in models.j
   h.send({ type: "scope", models: [{ provider: "openai", id: "gpt-6" }, { provider: "anthropic", id: "claude-opus-5-5" }] });
   await until(() => h.saved.length === 2, "second save");
   assert.equal(h.saved[1], undefined);
+});
+
+test("a cold cache is published with its re-bill, and a reply or a warming refresh clears it", async () => {
+  const h = setup();
+  h.ctx.model = { ...model, promptCache: { short: 300 }, cost: { input: 4, cacheWrite: 5 } };
+  h.ctx.modelRegistry.getAvailable = () => [h.ctx.model, { provider: "openai", id: "gpt-6", cost: { input: 2 } }];
+  h.ctx.getContextUsage = () => ({ tokens: 150_000, contextWindow: 1_000_000, percent: 15 });
+  h.entries.push({ type: "message", message: { role: "assistant", provider: "anthropic", model: "claude-opus-5-5", timestamp: Date.now() - 3_600_000 } });
+  await h.emit("session_start");
+  const cold = await until(() => h.state().cache, "cold cache");
+  assert.equal(cold.reason, "idle");
+  assert.equal(cold.usd, 0.75);
+  h.send({ type: "list", what: "models" });
+  const list = await until(() => JSON.parse(readFileSync(join(h.dir, "models.json"), "utf8")), "models.json");
+  assert.deepEqual(list.items.map((m: any) => [m.id, m.rebill]), [["claude-opus-5-5", 0.75], ["gpt-6", 0.3]]);
+
+  await h.emit("cache_warming_decision", { action: "warm" });
+  await until(() => h.state().cache === null, "warm after a refresh");
 });
 
 test("thinking levels follow the model", () => {

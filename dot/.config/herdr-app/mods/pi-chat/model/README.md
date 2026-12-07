@@ -65,6 +65,7 @@ for (const argv of inboxArgvs(id, { type: "prompt", text })) {
 | | `usageGroups(state.usage)` | The status bar's usage figures: `label`, `percent`, `resets` as Pi gives them, else read from the text. |
 | | `formatAge(ms, now)` | `now`, `5m ago`, `3h ago`, `2d ago`. |
 | `lists.js` | `parseSessions`, `parseTree`, `parseModels`, `parseCommands`, `parseInfo` | `sessions.json`, `tree.json` (your messages, indented under forks, `current` where Pi is), `models.json`, `commands.json`, `info.json` (each item named: an extension by its file or package folder); null when not version 1. |
+| `draft.js` | `takeDraft(took, draft, box, settling)` | What the reply box does when Pi's draft changed while the chat shows: take it, add it after typed text, or leave it. |
 | `release.js` | `releaseStep(state)` | Pi's next release step from `state.pi`: `update`, `updating` or `restart`, with its version; null when up to date. |
 | | `splitFrontMatter(text)` | `{ front, body }`: a markdown file's YAML front matter apart from the rest. |
 | | `slashItems(query, commands)` | The slash menu: session commands first, then by how well the name matches. |

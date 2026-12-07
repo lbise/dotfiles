@@ -6,7 +6,7 @@
 // Ticket: { key, source, id, ref, title, status, closed, rank, priority, project, updated, url }
 //   id is what the person reads ("#123", "repo#12"), ref what the commands need,
 //   rank where its status comes in the tracker's order (the board's columns).
-// Detail: { scope, form, info: [[name, text]], description, comments: [{ author, at, body, replyTo?, note? }],
+// Detail: { scope, form, info: [[name, text]], description, comments: [{ author, at, body, url?, replyTo?, note? }],
 //   events?, attachments?, relations?, subtasks?, watchers?, me?, ticket? } (a tracker without one leaves it out)
 //   subtasks: [{ to, title, url }]; ticket: the list's fields of it (title, status, closed, priority, project, updated),
 //   for a ticket opened from a link that the list does not hold
@@ -144,7 +144,7 @@ export const PROVIDERS = {
         info: info.filter(([, text]) => text),
         description: i.description || "",
         // note: its number among the journals, for a quote's "#note-3".
-        comments: (i.journals || []).flatMap((j, n) => (j.notes ? [{ author: j.user?.name || "", at: j.created_on, note: n + 1, ...replyOf(j.notes) }] : [])),
+        comments: (i.journals || []).flatMap((j, n) => (j.notes ? [{ author: j.user?.name || "", at: j.created_on, note: n + 1, url: `${base}/issues/${i.id}#note-${n + 1}`, ...replyOf(j.notes) }] : [])),
         events: (i.journals || []).filter((j) => j.details?.length).map((j) => ({ author: j.user?.name || "", at: j.created_on, text: changes(j.details, i) })),
         attachments: (i.attachments || []).map((a) => ({
           id: a.id, name: a.filename, size: a.filesize, author: a.author?.name || "", at: a.created_on, description: a.description || "",
@@ -223,7 +223,7 @@ export const PROVIDERS = {
         ],
         info: info.filter(([, text]) => text),
         description: i.body || "",
-        comments: (i.comments || []).map((c) => ({ author: c.author?.login || "", at: c.createdAt, body: c.body })),
+        comments: (i.comments || []).map((c) => ({ author: c.author?.login || "", at: c.createdAt, body: c.body, url: c.url })),
       };
     },
   },

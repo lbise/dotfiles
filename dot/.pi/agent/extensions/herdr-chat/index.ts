@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
 
 import { createAsker, describeAnswer, MAX_QUESTIONS, type Question, readQuestions } from "./ask.ts";
+import { coldCache, lastReplies, modelKey } from "./cache.ts";
 import { type Command, takeInbox } from "./inbox.ts";
 import { type SessionInfo, sessionItems, treeItems } from "./lists.ts";
 import { type LoginRuntime, runLogin } from "./login.ts";
@@ -249,6 +250,8 @@ export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions,
   let stale = false; // the branch moved: context and cost need a recount though entries did not change
   let cost: number | null = null;
   let context: { tokens: number | null; window: number | null } = { tokens: null, window: null };
+  /** Model key -> epoch ms of its last request in this session (reply or cache-warming refresh). */
+  let lastUsed = new Map<string, number>();
 
   let watcher: FSWatcher | undefined;
   let tick: ReturnType<typeof setInterval> | undefined;
@@ -311,6 +314,7 @@ export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions,
       models: cycleModels(c).map(modelRef),
       thinkingLevels: thinkingLevels(c.model),
       context,
+      cache: coldCache(c.model, context.tokens, lastUsed, Date.now()),
       cost,
       git,
       usage,
@@ -491,10 +495,12 @@ export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions,
         } else if (command.what === "models") {
           const available = c.modelRegistry.getAvailable();
           const scoped = cycleModels(c);
+          const now = Date.now();
           const items = available.map((m) => ({
             ...modelRef(m),
             scoped: scoped.length < available.length && scoped.some((s) => same(s, m)),
             current: !!c.model && same(c.model, m),
+            rebill: coldCache(m, context.tokens, lastUsed, now)?.usd ?? null,
           }));
           writeJsonAtomic(join(dir, "models.json"), { v: 1, at: Date.now(), items });
         } else {
@@ -700,6 +706,7 @@ export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions,
       if (last.thinking) pi.setThinkingLevel(last.thinking as any);
     }
     mkdirSync(inboxDir, { recursive: true, mode: 0o700 });
+    lastUsed = lastReplies(c.sessionManager.getEntries());
     working = !c.isIdle(); // a reload can land in the middle of a run
     turn = working ? { startedAt: Date.now(), endedAt: null, steps: [] } : null;
     registerAskTool();
@@ -796,7 +803,15 @@ export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions,
   });
 
   on("message_end", (event) => {
-    if (event.message?.role === "assistant") streaming = null;
+    if (event.message?.role !== "assistant") return;
+    streaming = null;
+    const { provider, model: id } = event.message;
+    if (typeof provider === "string" && typeof id === "string") lastUsed.set(modelKey({ provider, id }), Date.now());
+  });
+
+  // A refresh keeps the cache alive as a reply does.
+  on("cache_warming_decision", (event, c) => {
+    if (event.action === "warm" && c.model) lastUsed.set(modelKey(c.model), Date.now());
   });
 
   // Automatic compactions too; the manual ones of the inbox set the flag earlier.

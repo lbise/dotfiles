@@ -1,9 +1,12 @@
 // One draft between the reply box and Pi's own input box. Coming to the chat
 // takes Pi's draft into the reply box; leaving it (for the terminal or another
-// tab) hands the reply box's text to Pi. Only at those moments: what someone is
-// typing is never replaced, and a draft Pi did not take stays here.
+// tab) hands the reply box's text to Pi. While the chat shows, a draft something
+// else gives Pi (the review mod's Submit, a move back in the tree) comes into the
+// box too: in place of the box's text when it is untouched, else after it. What
+// someone is typing is never replaced, and a draft Pi did not take stays here.
 
 import { feedFor, sendCommand } from "./feeds.js";
+import { takeDraft } from "./model/draft.js";
 import { typedText } from "./model/transcript.js";
 
 // Pi notices typing within a second: until then a fresher draft may still come in.
@@ -19,7 +22,7 @@ export class SharedDraft {
   /** @param {import("./composer.js").Composer} composer */
   constructor(composer) {
     this.composer = composer;
-    this.took = null; // { key, text, until }: what the reply box was given on arrival
+    this.took = null; // { key, text, until, read }: Pi's draft as the reply box last took it
     this.kept = new Map(); // session key -> a draft Pi did not take (yet)
   }
 
@@ -31,16 +34,16 @@ export class SharedDraft {
     this.took = { key: pi.key, text, until: Date.now() + SETTLE, read: false };
   }
 
-  /** After a read: a draft Pi reports just after arrival still comes in, while the box is untouched. */
+  /** After a read: Pi's draft changed since the box took it (model/draft.js says what the box does). */
   follow(pi) {
     const took = this.took;
     const state = feedFor(pi).chat.state;
-    if (!took || took.key !== pi.key || (took.read && Date.now() > took.until) || !state || this.kept.has(pi.key)) return;
+    if (!took || took.key !== pi.key || !state || this.kept.has(pi.key)) return;
+    const settling = !took.read || Date.now() <= took.until;
     took.read = true;
-    const draft = piDraft(state);
-    if (draft === took.text || this.composer.text() !== took.text) return;
-    this.composer.set(draft);
-    took.text = draft;
+    const next = takeDraft(took.text, piDraft(state), this.composer.text(), settling);
+    if (next.box !== null) this.composer.set(next.box);
+    took.text = next.took;
   }
 
   /** Pi is about to set its draft (a move back to one of your messages): the reply box takes it, unless typed in meanwhile. */

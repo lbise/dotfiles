@@ -11,6 +11,7 @@ import { promptWith } from "./model/attach.js";
 import { isChildSession } from "./model/protocol.js";
 import { pendingSubagents } from "./model/live.js";
 import { AskCard } from "./ask.js";
+import { cacheCard } from "./cache.js";
 import { CodeViews } from "./code.js";
 import { DiffViews } from "./diff/view.js";
 import { uploadFile } from "./attach.js";
@@ -619,6 +620,7 @@ export class ChatView {
           .max_w(look.width)
           .when(notice, (el) => el.child(div().mt(10).text_size(13).text_color(t.ansi1).child(notice)))
           .when(state.ask, (el) => el.child(this.ask.render(t, state.ask)))
+          .children([cacheCard(t, state, agentNow(feed), (cx) => this.runSession("compact", "", cx))].filter(Boolean))
           .children([taskStrip(t, runningTasks(state), agentNow(feed), (task, cx) => this.openChild(task, cx))].filter(Boolean))
           .child(this.composer.render(t, state, { picker: this.picker.render(t, Math.min(560, this.width - 48)), width: this.width - 48 })),
       );

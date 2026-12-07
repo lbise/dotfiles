@@ -71,14 +71,15 @@ export function parseSessions(text) {
 
 /**
  * @param {string} text models.json
- * @returns {{ provider: string, id: string, name: string, scoped: boolean, current: boolean }[]|null} Null when it is not a version 1 file.
+ * @returns {{ provider: string, id: string, name: string, scoped: boolean, current: boolean, rebill: number|null }[]|null} Null when it is not a version 1 file.
+ *   `rebill`: USD the next prompt costs on that model to send the context again without a cache; null when it is cached or cheap.
  */
 export function parseModels(text) {
   const data = parsed(text);
   if (!data || !Array.isArray(data.items)) return null;
   return data.items
     .filter((item) => item && typeof item.provider === "string" && typeof item.id === "string" && item.id)
-    .map((item) => ({ provider: item.provider, id: item.id, name: str(item.name) || item.id, scoped: item.scoped === true, current: item.current === true }));
+    .map((item) => ({ provider: item.provider, id: item.id, name: str(item.name) || item.id, scoped: item.scoped === true, current: item.current === true, rebill: Number.isFinite(item.rebill) ? item.rebill : null }));
 }
 
 /**

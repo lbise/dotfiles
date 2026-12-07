@@ -89,10 +89,10 @@ test("ages", () => {
 });
 
 test("models.json: every model, the scoped and current ones marked", () => {
-  const text = JSON.stringify({ v: 1, items: [{ provider: "openai", id: "gpt-6", scoped: true, current: true }, { provider: "x" }, { provider: "a", id: "b", name: "B" }] });
+  const text = JSON.stringify({ v: 1, items: [{ provider: "openai", id: "gpt-6", scoped: true, current: true }, { provider: "x" }, { provider: "a", id: "b", name: "B", rebill: 0.75 }] });
   assert.deepEqual(parseModels(text), [
-    { provider: "openai", id: "gpt-6", name: "gpt-6", scoped: true, current: true },
-    { provider: "a", id: "b", name: "B", scoped: false, current: false },
+    { provider: "openai", id: "gpt-6", name: "gpt-6", scoped: true, current: true, rebill: null },
+    { provider: "a", id: "b", name: "B", scoped: false, current: false, rebill: 0.75 },
   ]);
   assert.equal(parseModels("{"), null);
 });

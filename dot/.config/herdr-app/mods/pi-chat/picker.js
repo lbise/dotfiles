@@ -4,7 +4,7 @@
 
 import { div } from "gpui-kit";
 import { Input, InputState, ScrollHandle, h_flex, v_flex } from "gpui-base";
-import { formatAge } from "./model/format.js";
+import { formatAge, formatRebill } from "./model/format.js";
 import { matches } from "./model/lists.js";
 import { askList } from "./feeds.js";
 import { copySelection, selectAll, takeKeys } from "./keys.js";
@@ -171,6 +171,18 @@ export class Picker {
         )
         .child(div().flex_1().min_w(0).truncate().text_color(on || row.current ? t.foreground : t.muted).child(row.name))
         .when(row.current, (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child("in use")))
+        .when(row.rebill !== null, (el) =>
+          el.child(
+            div()
+              .id(`pi-chat-pick-rebill-${index}`)
+              .flex_none()
+              .font_family(mono())
+              .text_size(12)
+              .text_color(t.ansi1)
+              .tooltip("The next prompt on this model sends the whole conversation again, uncached")
+              .child(formatRebill(row.rebill, row.provider)),
+          ),
+        )
         .child(div().flex_none().font_family(mono()).text_size(12).text_color(t.muted).child(row.provider));
     }
     return base
@@ -239,6 +251,19 @@ export class Picker {
       .child(div().flex_none().font_family(mono()).text_size(12).child("Tab"));
   }
 
+  // The line under the models when a switch costs: what the red figures are.
+  rebillLine(t) {
+    return div()
+      .px(12)
+      .py(9)
+      .border_t(1)
+      .border_color(t.border)
+      .text_size(12.5)
+      .line_height(1.5)
+      .text_color(t.ansi1)
+      .child("Switching model re-bills the whole conversation: a model has no cache of it until it answers once. Red is what the next prompt costs there.");
+  }
+
   body(t) {
     if (this.problem) return div().px(12).py(10).text_size(12.5).line_height(1.5).text_color(t.ansi1).child(this.problem);
     if (!this.rows) return h_flex().h(ROW + 8).px(12).gap(8).items_center().text_size(12.5).text_color(t.muted).child(icon("spinner", 13).spin(900)).child("Asking Pi…");
@@ -286,6 +311,7 @@ export class Picker {
       )
       .child(this.body(t))
       .when(this.kind === "tree", (el) => el.child(this.summary(t)))
+      .when(this.kind === "models" && this.rows && !this.problem && this.rows.some((row) => row.rebill !== null), (el) => el.child(this.rebillLine(t)))
       .when(this.kind === "models" && this.rows && !this.problem, (el) => el.child(this.scopeLine(t)));
   }
 }

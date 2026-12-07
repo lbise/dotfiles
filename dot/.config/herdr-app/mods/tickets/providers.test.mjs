@@ -73,7 +73,7 @@ assert.deepEqual(detail.relations, [
 ]);
 assert.deepEqual(detail.attachments, [{ id: 30, name: "log.txt", size: 2048, author: "Ann", at: "t", description: "the log", url: "https://rm/redmine/attachments/30" }]);
 assert.deepEqual([detail.watchers, detail.me], [[{ id: 5, name: "Bob" }], 5]);
-assert.deepEqual(detail.comments, [{ author: "Bob", at: "2026-11-02T00:00:00Z", note: 1, body: "Hi" }]);
+assert.deepEqual(detail.comments, [{ author: "Bob", at: "2026-11-02T00:00:00Z", note: 1, url: "https://rm/redmine/issues/7#note-1", body: "Hi" }]);
 // A note's number counts every journal, as Redmine's #note-N does.
 assert.equal(view({ ...issue, journals: [...issue.journals].reverse() }, null).comments[0].note, 2);
 // The tracker's unused standard fields are left out; project, tracker and private always show.
@@ -102,9 +102,9 @@ const issues = github.parseList(JSON.stringify([
 ]), "Home");
 assert.deepEqual(issues.map((t) => [t.key, t.id, t.status, t.closed, t.project]), [["Home:me/app#2", "app#2", "Open", false, "bug"], ["Home:me/app#1", "app#1", "Open", false, ""], ["Home:me/app#3", "app#3", "Closed", true, ""]]);
 assert.deepEqual(github.view(issues[0]).slice(0, 6), ["gh", "issue", "view", "2", "-R", "me/app"]);
-const gh = github.parseView(JSON.stringify({ state: "OPEN", title: "New", body: "", author: { login: "me" }, assignees: [], labels: [], comments: [{ author: { login: "you" }, createdAt: "t", body: "ok" }] }));
+const gh = github.parseView(JSON.stringify({ state: "OPEN", title: "New", body: "", author: { login: "me" }, assignees: [], labels: [], comments: [{ author: { login: "you" }, createdAt: "t", body: "ok", url: "u2#c1" }] }));
 assert.deepEqual(gh.form.map((f) => [f.attr, f.value, f.place]), [["title", "New", "title"], ["state", "open", "status"]]);
-assert.deepEqual([gh.info, gh.description, gh.comments], [[["Author", "me"]], "", [{ author: "you", at: "t", body: "ok" }]]);
+assert.deepEqual([gh.info, gh.description, gh.comments], [[["Author", "me"]], "", [{ author: "you", at: "t", body: "ok", url: "u2#c1" }]]);
 assert.equal(github.options(), null);
 assert.deepEqual(github.update(issues[0], { attr: "state", value: "closed" }), ["gh", "issue", "close", "2", "-R", "me/app"]);
 assert.deepEqual(github.update(issues[0], { attr: "state", value: "open" }), ["gh", "issue", "reopen", "2", "-R", "me/app"]);

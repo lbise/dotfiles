@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { contextCells, errorText, formatCost, formatDuration, formatTokens, usageCells, usageGroups } from "./format.js";
+import { cacheNotice, contextCells, errorText, formatCost, formatRebill, formatDuration, formatTokens, usageCells, usageGroups } from "./format.js";
 
 test("tokens", () => {
   assert.equal(formatTokens(113089), "113k");
@@ -116,4 +116,17 @@ test("errorText: a provider's JSON error as a sentence", () => {
   assert.equal(errorText("Connection reset"), "Connection reset");
   assert.equal(errorText("400 {not json"), "400 {not json");
   assert.equal(errorText('500 {"error":{"code":"server_error","message":"Boom"}}'), "500 server_error: Boom");
+});
+
+test("re-bill in dollars, and in credits on Copilot", () => {
+  assert.equal(formatRebill(0.75, "github-copilot"), "$0.75 (75 credits)");
+  assert.equal(formatRebill(0.75, "anthropic"), "$0.75");
+});
+
+test("cold cache notice", () => {
+  const idle = cacheNotice({ reason: "idle", tokens: 150000, usd: 0.75, since: 0 }, "github-copilot", 47 * 60000);
+  assert.equal(idle.title, "This session's cache expired");
+  assert.match(idle.text, /^Its last request was 47m ago; .* all 150k tokens again at full price: ≈ \$0\.75 \(75 credits\)\./);
+  const model = cacheNotice({ reason: "model", tokens: 150000, usd: 0.75, since: null }, "anthropic", 0);
+  assert.match(model.text, /^Switching models starts without a cache\. .*≈ \$0\.75\. /);
 });

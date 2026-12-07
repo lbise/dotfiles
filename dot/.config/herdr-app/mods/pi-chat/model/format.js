@@ -195,3 +195,35 @@ export function errorText(raw) {
   const head = [text.slice(0, at).trim().replace(/[:\s]+$/, ""), kind].filter(Boolean).join(" ");
   return head ? `${head}: ${message.trim()}` : message.trim();
 }
+
+const COPILOT_CREDIT_USD = 0.01;
+
+/**
+ * What a prompt costs, with Copilot's AI credits: "$0.75 (75 credits)", "$0.40".
+ * @param {number} usd
+ * @param {string|null|undefined} provider
+ */
+export function formatRebill(usd, provider) {
+  const cost = formatCost(usd);
+  if (!cost || provider !== "github-copilot") return cost;
+  const credits = Math.round(usd / COPILOT_CREDIT_USD);
+  return `${cost} (${credits} ${credits === 1 ? "credit" : "credits"})`;
+}
+
+/**
+ * The cold-cache warning over the reply box.
+ * @param {{ reason: "idle"|"model", tokens: number, usd: number, since: number|null }} cache state.json's `cache`.
+ * @param {string|null|undefined} provider The model's provider.
+ * @param {number} now Epoch ms.
+ * @returns {{ title: string, text: string }}
+ */
+export function cacheNotice(cache, provider, now) {
+  const title = cache.reason === "model" ? "This model has no cache of this conversation" : "This session's cache expired";
+  const why = cache.reason === "model"
+    ? "Switching models starts without a cache."
+    : `Its last request was ${formatAge(cache.since, now).replace(/^now$/, "just now")}; the provider keeps a cache only minutes.`;
+  return {
+    title,
+    text: `${why} The next prompt sends all ${formatTokens(cache.tokens)} tokens again at full price: ≈ ${formatRebill(cache.usd, provider)}. Compacting first sends only a summary and the latest messages.`,
+  };
+}
