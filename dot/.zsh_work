@@ -1,3 +1,9 @@
+# WSLg with systemd: XDG_RUNTIME_DIR is /run/user/$UID, but the Wayland socket is in
+# /mnt/wslg/runtime-dir, so Wayland apps find no display. Link it in (no-op outside WSLg).
+if [[ -S /mnt/wslg/runtime-dir/wayland-0 && -n "$XDG_RUNTIME_DIR" && ! -e "$XDG_RUNTIME_DIR/wayland-0" ]]; then
+    ln -sf /mnt/wslg/runtime-dir/wayland-0 /mnt/wslg/runtime-dir/wayland-0.lock "$XDG_RUNTIME_DIR"/
+fi
+
 # Ugly hack to workaround this andromeda ctrl+c issue
 check_tty_integrity() {
     if [[ "$(stty -a)" == *"-icrnl"* ]]; then
