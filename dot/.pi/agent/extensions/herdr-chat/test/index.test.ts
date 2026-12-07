@@ -8,6 +8,7 @@ import extension, { activate, parseTasks, SESSION_COMMAND, startedByPi, thinking
 import { release } from "../release.ts";
 
 const realTerminalId = process.env.HC_TERMINAL_ID;
+const realRexBlock = process.env.REX_BLOCK;
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
@@ -16,6 +17,8 @@ afterEach(async () => {
   delete (globalThis as any)[Symbol.for("herdr-chat.release")];
   if (realTerminalId === undefined) delete process.env.HC_TERMINAL_ID;
   else process.env.HC_TERMINAL_ID = realTerminalId;
+  if (realRexBlock === undefined) delete process.env.REX_BLOCK;
+  else process.env.REX_BLOCK = realRexBlock;
 });
 
 async function until<T>(read: () => T | undefined | false, what = "condition"): Promise<T> {
@@ -33,7 +36,7 @@ async function until<T>(read: () => T | undefined | false, what = "condition"): 
 
 const model = { provider: "anthropic", id: "claude-opus-5-5", name: "Claude Opus 5.5", reasoning: true, thinkingLevelMap: { xhigh: "x" } };
 
-function setup({ hasUI = true } = {}) {
+function setup({ hasUI = true, terminal = undefined as { kind: "herdr" | "rex"; id: string } | undefined } = {}) {
   const dir = join(mkdtempSync(join(tmpdir(), "herdr-chat-")), "t7");
   const handlers = new Map<string, (event: any, ctx: any) => Promise<void>>();
   const busHandlers = new Map<string, (data: unknown) => void>();
@@ -42,6 +45,7 @@ function setup({ hasUI = true } = {}) {
   const calls: any[][] = [];
   const entries: any[] = [];
   const prompts: { options: string[]; signal?: AbortSignal }[] = [];
+  const execs: string[][] = [];
   let draft = "";
   let thinking = "high";
 
@@ -70,7 +74,7 @@ function setup({ hasUI = true } = {}) {
       if (command) void command.handler("", commandCtx);
     },
     exec: async (_cmd: string, args: string[]) => ({
-      code: 0,
+      code: (execs.push(args), 0),
       killed: false,
       stdout: args.includes("--show-toplevel") ? "/home/u/rom\n" : "main\n",
     }),
@@ -140,19 +144,23 @@ function setup({ hasUI = true } = {}) {
     update: () => new Promise<null>((resolve, reject) => void updates.push({ resolve: () => resolve(null), reject })),
     relaunch: (...args: unknown[]) => void relaunched.push(args),
   };
-  activate(pi as any, dir, sessions, async (_cwd, patterns) => void saved.push(patterns), async () => () => "device-1", io as any);
+  activate(pi as any, dir, sessions, async (_cwd, patterns) => void saved.push(patterns), async () => () => "device-1", io as any, terminal);
   const emit = (name: string, event: any = {}) => handlers.get(name)!(event, ctx);
   cleanups.push(() => emit("session_shutdown"));
   const state = () => JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
   let seq = 0;
   const send = (command: unknown) => writeFileSync(join(dir, "inbox", `${Date.now()}-${seq++}.json`), JSON.stringify(command));
-  return { dir, pi, ctx, handlers, busHandlers, tools, commands, calls, entries, prompts, listed, saved, emit, state, send, updates, relaunched };
+  return { dir, pi, ctx, handlers, busHandlers, tools, commands, calls, execs, entries, prompts, listed, saved, emit, state, send, updates, relaunched };
 }
 
-test("registers nothing outside a herdr-core terminal", () => {
+test("registers nothing outside a herdr-core terminal or Rex block", () => {
   delete process.env.HC_TERMINAL_ID;
+  delete process.env.REX_BLOCK;
   extension({} as any); // any use of the API would throw
   process.env.HC_TERMINAL_ID = "../escape";
+  extension({} as any);
+  delete process.env.HC_TERMINAL_ID;
+  process.env.REX_BLOCK = "block:../escape";
   extension({} as any);
 });
 
@@ -635,6 +643,15 @@ test("restart quits Pi and types it back into its terminal's shell", async () =>
   h.send({ type: "restart" });
   await until(() => h.relaunched.length, "relaunch");
   // The session file does not exist yet (no message): a new Pi.
-  assert.deepEqual(h.relaunched, [["t7", process.pid, "pi"]]);
+  assert.deepEqual(h.relaunched, [[{ kind: "herdr", id: "t7" }, process.pid, "pi"]]);
   assert.deepEqual(h.calls.filter((call) => call[0] === "shutdown"), [["shutdown"]]);
+});
+
+test("in a Rex block, restart types Pi back with rex", async () => {
+  const h = setup({ terminal: { kind: "rex", id: "block:x" } });
+  await h.emit("session_start");
+  h.send({ type: "restart" });
+  await until(() => h.relaunched.length, "relaunch");
+  assert.deepEqual(h.relaunched, [[{ kind: "rex", id: "block:x" }, process.pid, "pi"]]);
+  assert.ok(h.execs.some((args) => args[1] === "command -v rex"), "checks for rex, not hc");
 });

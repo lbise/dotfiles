@@ -12,7 +12,7 @@
 import { div } from "gpui-kit";
 import { Popover, h_flex, v_flex } from "gpui-base";
 import { agents, appHome, openOverlay, panes, run, setAgentOrder, setShared, shared, spaces, theme } from "herdr";
-import { SECTION, agentName, machineLabel, ordered, shortFolder, span } from "./data.js";
+import { SECTION, agentName, ordered, shortFolder, span } from "./data.js";
 import { ORDER, jumping } from "./jump.js";
 import { hiddenMachines, knownMachines, machineOf, piState, setHidden, stateOf } from "./live.js";
 import { mono, agentTile, alertStrip, card, chrome, machineTag, mark } from "./ui.js";
@@ -124,7 +124,7 @@ export class SpacesView {
             .on_click((_e, cx) => { setHidden(m || null, !hidden.has(m)); cx.notify(); })
             .child(hidden.has(m) ? div().size(13).flex_none() : chrome("check", 13).text_color(t.accent))
             .child(chrome(m ? "server" : "monitor", 12).text_color(t.muted))
-            .child(div().flex_1().min_w(0).truncate().font_family(mono()).child(m ? machineLabel(m) : "this computer"))
+            .child(div().flex_1().min_w(0).truncate().font_family(mono()).child(m || "this computer"))
             .when(n > 0, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(String(n))));
         })));
   }
@@ -155,7 +155,7 @@ export class SpacesView {
             }))
             .child(m === current ? chrome("check", 13).text_color(t.accent) : div().size(13).flex_none())
             .child(chrome(m ? "server" : "monitor", 12).text_color(t.muted))
-            .child(div().flex_1().min_w(0).truncate().font_family(mono()).child(m ? machineLabel(m) : "this computer"))
+            .child(div().flex_1().min_w(0).truncate().font_family(mono()).child(m || "this computer"))
             .when(state !== "ok", (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(NOTE[state])));
         })));
   }
@@ -168,7 +168,7 @@ export class SpacesView {
       .tooltip("Open Settings › Machines")
       .child(h_flex().px(11).py(8).gap(8).items_center()
         .child(chrome("server", 13).text_color(t.muted))
-        .child(div().flex_1().min_w(0).truncate().font_medium().child(machineLabel(m.name)))
+        .child(div().flex_1().min_w(0).truncate().font_medium().child(m.name))
         .child(div().id(`dismiss-${m.name}`).flex_none().px(6).py(2).rounded(5).text_size(11.5).text_color(t.muted)
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Hide until its state changes")
           .on_click((_e, cx) => {

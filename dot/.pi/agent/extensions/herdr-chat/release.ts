@@ -6,6 +6,8 @@
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 
+import { sendArgs, type Terminal } from "./terminal.ts";
+
 const LATEST_URL = "https://pi.dev/api/latest-version"; // what Pi's own "Update Available" check asks
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 const UPDATE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -88,11 +90,11 @@ export function relaunchCommand(sessionFile: string | null): string | null {
 }
 
 /**
- * Types `command` into the herdr-core terminal `terminalId` once process `pid` has exited: Herdr runs
- * agents in the person's shell, which stays when Pi quits. Detached, so it outlives this process.
+ * Types `command` into `terminal` once process `pid` has exited: Herdr and Rex run agents in the
+ * person's shell, which stays when Pi quits. Detached, so it outlives this process.
  */
-export function relaunch(terminalId: string, pid: number, command: string) {
+export function relaunch(terminal: Terminal, pid: number, command: string) {
   // The pause lets the shell take the terminal back and draw its prompt.
-  const script = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; sleep 0.5; exec hc send "$2" "$3"';
-  spawn("sh", ["-c", script, "herdr-chat", String(pid), terminalId, command], { detached: true, stdio: "ignore" }).unref();
+  const script = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; sleep 0.5; shift; exec "$@"';
+  spawn("sh", ["-c", script, "herdr-chat", String(pid), ...sendArgs(terminal, command)], { detached: true, stdio: "ignore" }).unref();
 }

@@ -21,9 +21,6 @@ export function machineState(name, known, layouts) {
   return "ok";
 }
 
-/** How a machine reads on a card: "2-uboard311" as "uboard311" (the number only orders them). */
-export const machineLabel = (name) => String(name ?? "").replace(/^\d+-/, "");
-
 /** Agents in display order: by ORDER, then most recently changed first. `since(a)`: ms. */
 export function ordered(list, since) {
   const rank = (a) => { const i = ORDER.indexOf(a.status); return i < 0 ? ORDER.length : i; };

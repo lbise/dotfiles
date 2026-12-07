@@ -15,15 +15,19 @@ reference is `.impeccable/mocks/herdr-chat-preview.html` (open it in a browser).
 
 ## File protocol (version 1)
 
-State directory, on the agent's machine, one per herdr-core terminal:
+State directory, on the agent's machine, one per herdr-core terminal or Rex block:
 
     ${XDG_STATE_HOME:-$HOME/.local/state}/herdr-chat/<HC_TERMINAL_ID>/
+    ${XDG_STATE_HOME:-$HOME/.local/state}/herdr-chat/block-<uuid>/     # Rex: REX_BLOCK=block:<uuid>, ":" as "-"
 
-The mod derives it from the terminal address (`1-wsl/t7` is machine `1-wsl`, id `t7`).
+The mod derives it from the terminal address (`1-wsl/t7` is machine `1-wsl`, id `t7`). A Rex client
+(drovx, `~/gitrepo/drovx`) derives it from the block's ID.
 
-The extension is active only when all hold: `HC_TERMINAL_ID` is set, the process was not started by
-another Pi, and the session has a UI (`ctx.hasUI`). Otherwise it writes nothing and registers no tool.
-In a herdr-core terminal it always registers its internal command (see session commands below).
+The extension is active only when all hold: `HC_TERMINAL_ID` or `REX_BLOCK` is set, the process was
+not started by another Pi, and the session has a UI (`ctx.hasUI`). Otherwise it writes nothing and
+registers no tool. With both set (a server started from the other kind of terminal passes its variable
+on), Rex wins when `TERM_PROGRAM` is `rex`, else Herdr. In such a terminal it always registers its
+internal command (see session commands below).
 
 "Started by another Pi" means `PI_CODING_AGENT=true` in the environment the process was started with,
 read from `/proc/self/environ`. `process.env` cannot tell, because Pi sets the variable in its own
@@ -224,10 +228,11 @@ output, or "pi update ran, but pi --version still reports 1.7.0": `pi update` ex
 `state.error` and `update` back to null.
 
 `restart` (refused while Pi works) quits Pi and, once its process has exited, types
-`pi --session '<sessionFile>'` (`pi` before the first message) into its terminal with `hc send`: Herdr
-runs agents in the person's shell, which stays when Pi exits. Refused when `hc` is not on Pi's PATH or
-the session path holds a quote, backslash or line break. A Pi started without a shell around it (not
-by Herdr) quits and does not come back.
+`pi --session '<sessionFile>'` (`pi` before the first message) into its terminal with `hc send` (in a
+Rex block, `rex send --block <id> --submit`): Herdr and Rex run agents in the person's shell, which
+stays when Pi exits. Refused when that CLI is not on Pi's PATH or the session path holds a quote,
+backslash or line break. A Pi started without a shell around it (`rex run -- pi`) quits and does not
+come back.
 
 ### Login
 

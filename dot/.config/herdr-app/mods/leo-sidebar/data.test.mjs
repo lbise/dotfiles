@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentName, ago, current, machineLabel, machineState, ordered, span } from "./data.js";
+import { agentName, ago, current, machineState, ordered, span } from "./data.js";
 
 test("machineState: quiet when reachable, loud otherwise", () => {
   const known = [
@@ -18,12 +18,6 @@ test("machineState: quiet when reachable, loud otherwise", () => {
   assert.equal(machineState("e", known, layouts), "connecting");
   assert.equal(machineState("f", known, layouts), "down");
   assert.equal(machineState("g", [], []), "ok");
-});
-
-test("machineLabel drops the ordering number only", () => {
-  assert.equal(machineLabel("2-uboard311"), "uboard311");
-  assert.equal(machineLabel("pevb12"), "pevb12");
-  assert.equal(machineLabel("uboard-3"), "uboard-3");
 });
 
 test("ordered: needs you, done, idle, then working; newest first within", () => {

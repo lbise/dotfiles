@@ -1,11 +1,11 @@
 /**
- * Herdr chat for pi: the Pi half of the chat view in the Herdr desktop app.
+ * Herdr chat for pi: the Pi half of the chat view in the Herdr desktop app (and of drovx, the Rex client).
  *
  * Publishes the live session state to a per-terminal state directory, runs the commands the app
  * drops into its inbox, and registers the ask_user tool. The file protocol is the contract with
  * the Herdr mod: docs/herdr-chat.md.
  *
- * Every pi session loads this file, so it stays inert outside a herdr-core terminal, and no
+ * Every pi session loads this file, so it stays inert outside a herdr-core terminal or Rex block, and no
  * handler lets an error reach pi: errors end up in state.error.
  */
 
@@ -23,6 +23,7 @@ import { type LoginRuntime, runLogin } from "./login.ts";
 import { createPublisher, writeJsonAtomic } from "./publish.ts";
 import { checkLatest, fetchLatest, relaunch, relaunchCommand, release, releaseState, selfUpdate } from "./release.ts";
 import { type Step, stepKind, stepLabel } from "./steps.ts";
+import { currentTerminal, sendArgs, stateDirName, type Terminal } from "./terminal.ts";
 
 /** Sent by the usage extension: [{ key, text, label?, percent?, resets?, detail?, tone?, note?, noteTone? }] in footer order, plain text. */
 const USAGE_EVENT = "usage:status";
@@ -220,16 +221,25 @@ async function loadImages(paths: unknown) {
 }
 
 export default function (pi: ExtensionAPI) {
-  const terminalId = process.env.HC_TERMINAL_ID;
-  if (!terminalId || !/^[\w.-]+$/.test(terminalId) || startedByPi()) return;
-  activate(pi, join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "herdr-chat", terminalId));
+  const terminal = currentTerminal();
+  const name = terminal && stateDirName(terminal);
+  if (!terminal || !name || startedByPi()) return;
+  activate(pi, join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "herdr-chat", name), undefined, undefined, undefined, undefined, terminal);
 }
 
 /** Wires the extension to the state directory `dir`. Nothing is written until a session with a UI starts. */
 /** Where Pi's newest release and its update come from, and how Pi starts again; tests replace them. */
 const RELEASE_IO = { latest: fetchLatest, update: selfUpdate, relaunch };
 
-export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions, saveScope = saveEnabledModels, deviceId = deviceIdReader, io = RELEASE_IO) {
+export function activate(
+  pi: ExtensionAPI,
+  dir: string,
+  sessions = listSessions,
+  saveScope = saveEnabledModels,
+  deviceId = deviceIdReader,
+  io = RELEASE_IO,
+  terminal: Terminal = { kind: "herdr", id: basename(dir) },
+) {
   const inboxDir = join(dir, "inbox");
 
   /** Set while a session with a UI runs; everything else is a no-op without it. */
@@ -444,9 +454,10 @@ export function activate(pi: ExtensionAPI, dir: string, sessions = listSessions,
         // Pi writes the session file with the first message: before it, there is nothing to resume.
         const command = relaunchCommand(file && existsSync(file) ? file : null);
         if (!command) throw new Error(`restart: cannot type the session path ${file}`);
-        const hc = await pi.exec("sh", ["-c", "command -v hc"], { timeout: 2000 });
-        if (hc.code !== 0) throw new Error("restart: hc is not on Pi's PATH");
-        io.relaunch(basename(dir), process.pid, command);
+        const cli = sendArgs(terminal, command)[0];
+        const found = await pi.exec("sh", ["-c", `command -v ${cli}`], { timeout: 2000 });
+        if (found.code !== 0) throw new Error(`restart: ${cli} is not on Pi's PATH`);
+        io.relaunch(terminal, process.pid, command);
         c.shutdown();
         return;
       }

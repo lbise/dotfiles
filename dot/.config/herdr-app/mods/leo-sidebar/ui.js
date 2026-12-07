@@ -4,7 +4,6 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { settings } from "herdr";
-import { machineLabel } from "./data.js";
 
 export const mono = () => settings().font_family || "JetBrains Mono";
 
@@ -71,7 +70,7 @@ export function cells(t, steps, max = 22) {
 export function machineTag(t, machine) {
   return h_flex().flex_none().gap(4).items_center().font_family(mono()).text_size(11.5).text_color(t.muted)
     .child(chrome(machine ? "server" : "monitor", 11))
-    .child(machine ? machineLabel(machine) : "this computer");
+    .child(machine || "this computer");
 }
 
 /** The loud strip under a card whose machine is not answering. Null when it is. */
@@ -79,7 +78,7 @@ export function alertStrip(t, id, machine, state) {
   if (!machine || state === "ok") return null;
   const amber = state === "connecting";
   const color = amber ? t.ansi3 : t.ansi1;
-  const name = machineLabel(machine);
+  const name = machine;
   const text = { connecting: `Connecting to ${name}…`, down: `${name} unreachable`, login: `${name} needs a login` }[state];
   return h_flex().id(`alert-${id}`).h(30).px(11).gap(7).items_center().flex_none()
     .border_t(1).border_color(color + "4d").bg(color + "1a")
