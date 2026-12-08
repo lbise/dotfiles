@@ -4,7 +4,15 @@
     "github-copilot": {
       "modelOverrides": {
         "claude-opus-5.5": { "contextWindow": 400000, "promptCache": { "short": 300 } },
-        "claude-sonnet-5.5": { "contextWindow": 400000, "promptCache": { "short": 300 } }
+        "claude-sonnet-5.5": { "contextWindow": 400000, "promptCache": { "short": 300 } },
+        "gpt-5.3-codex": { "contextWindow": 272000 },
+        "gpt-6-astra": { "contextWindow": 272000 },
+        "gpt-6-luna": { "contextWindow": 272000 },
+        "gpt-6-sol": { "contextWindow": 272000 },
+        "gpt-6.1-sol": { "contextWindow": 272000 },
+        "gpt-6.1-terra": { "contextWindow": 272000 },
+        "gpt-6.2-astra": { "contextWindow": 272000 },
+        "gpt-6.2-sol": { "contextWindow": 272000 }
       }
     },
     "anthropic": {
