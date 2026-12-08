@@ -82,7 +82,11 @@ sync_dotfiles() {
     require_repo
     reset_pi_settings
     if [[ -n "$(git -C "$DOTFILES_DIR" status --porcelain)" ]]; then
-        error "working tree has local changes; commit, stash, or remove them before syncing"
+        printf '\n\033[1;31m%s\n  %s\n%s\033[0m\n\n' \
+            '!!!!!!!!!!!!!!!! DOTFILES UPDATE BLOCKED !!!!!!!!!!!!!!!!' \
+            'dotfiles: working tree has local changes; commit, stash, or remove them before syncing' \
+            '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!' >&2
+        exit 1
     fi
 
     git -C "$DOTFILES_DIR" pull --ff-only
