@@ -14,6 +14,10 @@
 // The Add form also asks whether to install dotfiles (complete installer, sudo) and andromeda (which
 // env); the same terminal then installs what the machine lacks (dotfiles-fleet add --dotfiles
 // --andromeda GEN). Set up does that later for a listed machine (dotfiles-fleet setup).
+// A machine whose dotfiles are behind (or could not be fetched) or whose offline Pi is older than the newest archive
+// (probe.py "outdated") says so in amber, here and on its tag in the sidebar (leo-sidebar), and the tab bar's
+// Machines button gets an amber dot (leo-tabs). After Update the row says "Updating…" and the machine is probed every
+// 10s (watchUpdates) until its report is clean, so the amber goes soon after the update ends.
 // A machine whose dotfiles predate the andromeda journal (probe.py "recording" false) says "Not recording": its
 // build.py and sanity runs go unrecorded for tickets until it is updated (its Pi sessions are read from Pi's files).
 // Release: Herdr forgets the machine (hc machine rm) and the fleet list drops it; nothing on the
@@ -49,6 +53,8 @@ const UPDATE_DEFAULT = {
 };
 const ADD_POLL_MS = 5000;
 const ADD_WAIT_MS = 10 * 60 * 1000;
+const UPDATE_POLL_MS = 10 * 1000; // a machine being updated is probed this often...
+const UPDATE_WAIT_MS = 20 * 60 * 1000; // ...until its report is clean, or this long
 const TIMEOUT_MS = 60000;
 const HELP = ["j/k move", "J/K reorder", "enter open", "i details", "d update", "D update everywhere", "f andromeda folder", "a andromeda", "s switch env", "t TO4/TO5",
   "e nickname", "u set up", "n add", "w sanity report", "r refresh", "m maximize", "q close"];
@@ -64,6 +70,7 @@ export default class Machines extends View {
     this.herdr = new Map(); // host -> { name, state } from hc machine ls
     this.fleet = undefined; // where dotfiles-fleet runs: WSL's machine name (Windows), null (here, Linux)
     this.adding = {}; // host -> when its dotfiles-fleet add started
+    this.updating = {}; // host -> when its update started (watchUpdates)
     this.errors = {}; // host -> what the last add or release said
     this.details = new Set(); // hosts whose details are open
     this.confirm = ""; // the action waiting for its second press
@@ -111,7 +118,22 @@ export default class Machines extends View {
       this.refresh(cx);
     });
     cx.timer.every(CHECK_MS, (cx) => this.refresh(cx));
-    cx.timer.every(ADD_POLL_MS, (cx) => { if (Object.keys(this.adding).length) this.refresh(cx, { adds: true }); });
+    cx.timer.every(ADD_POLL_MS, (cx) => {
+      if (Object.keys(this.adding).length) this.refresh(cx, { adds: true });
+      this.watchUpdates(cx);
+    });
+  }
+
+  /** Probes each machine being updated every UPDATE_POLL_MS until its report is up to date, so its amber goes
+   *  soon after the update ends. The update's own terminal can't tell: Herdr leaves a shell there. */
+  watchUpdates(cx) {
+    for (const [host, at] of Object.entries(this.updating)) {
+      const p = this.probed(host);
+      if ((p && p.at > at && !p.error && !p.report?.outdated?.length) || Date.now() - at > UPDATE_WAIT_MS) {
+        delete this.updating[host];
+        cx.notify();
+      } else if (Date.now() - (p?.at || 0) >= UPDATE_POLL_MS) this.probe(host, cx, true);
+    }
   }
 
   save() {
@@ -146,7 +168,11 @@ export default class Machines extends View {
       if (this.herdr.has(host)) { delete this.adding[host]; this.probe(host, cx, true); }
       else if (Date.now() - at > ADD_WAIT_MS) delete this.adding[host];
     }
-    if (!adds) for (const { host } of this.list) this.probe(host, cx, force);
+    if (!adds) {
+      // Read again each round: a reload keeps this view, and probe.py may have changed.
+      this.script = (await readTextFile(`${appHome()}/mods/machines/probe.py`).catch(() => "")) || this.script;
+      for (const { host } of this.list) this.probe(host, cx, force);
+    }
     cx.notify();
   }
 
@@ -413,11 +439,12 @@ export default class Machines extends View {
     const a = this.chosen(host), d = report.dotfiles;
     const why = a ? refusal(a) : "";
     const script = this.updates().machines;
+    const stale = report.outdated || [];
     const items = [
       { key: "open", icon: "terminal", tip: "Open its space", enabled: true, run: () => this.open(host) },
-      { key: "update", icon: "home", enabled: !!script, attention: d?.behind > 0,
-        tip: !script ? "No update script (Update scripts)" : d?.behind ? `Update (dotfiles ${d.behind} behind)` : "Update",
-        run: () => this.terminal(m.name, "update", script) },
+      { key: "update", icon: "home", enabled: !!script, attention: stale.length > 0,
+        tip: !script ? "No update script (Update scripts)" : stale.length ? `Update (${stale.join(" · ")})` : "Update",
+        run: () => { this.terminal(m.name, "update", script); this.updating[host] = Date.now(); } },
     ];
     const gen = this.entry(host)?.gen?.toLowerCase();
     const flags = setupFlags(!d, !a && gen);
@@ -621,7 +648,9 @@ export default class Machines extends View {
       const mine = running.some((r) => r.mine);
       news = h_flex().gap(5).items_center().min_w(0).child(spinner(t))
         .child(div().truncate().text_color(t.muted).child(mine ? (folders.some((f) => f.sanity?.state === "running") ? "Sanity running" : "Running") : `${running[0].user} is testing`));
-    } else if (a && gen && a.env && gen.toLowerCase() !== a.env) news = div().text_color(t.foreground).child(`${where}on ${a.env}`);
+    } else if (this.updating[host] && report?.outdated?.length) news = h_flex().gap(5).items_center().child(spinner(t)).child(muted("Updating…"));
+    else if (ok && report.outdated?.length) news = div().text_color(t.ansi3).truncate().child(report.outdated.join(" · "));
+    else if (a && gen && a.env && gen.toLowerCase() !== a.env) news = div().text_color(t.foreground).child(`${where}on ${a.env}`);
     // Its dotfiles predate the journal: its build.py and sanity runs are not recorded for their tickets.
     else if (report?.recording === false) news = div().id(`deaf-${host}`).text_color(t.foreground).truncate()
       .tooltip("Its build.py and sanity runs are not recorded for tickets until it is updated").child("Not recording");
@@ -717,10 +746,13 @@ export default class Machines extends View {
             .child((many ? `${name} · ` : "") + sanityLine(sanity)))
           .when(!!sanity.url, (el) => el.child(textButton(t, `report-${host}-${name}`, "Report ↗", (cx) => cx.open_url(sanity.url)))),
           ...(sanity.failed.length ? [text(`Failed: ${sanity.failed.join(", ")}`, t.ansi1)] : [])])));
-      // Up to date says nothing; the row's update button shows when it is behind.
-      const d = report.dotfiles;
-      if (d?.behind !== 0) out.push(line("Dotfiles", text(!d ? "Not installed" : d.behind ? `${d.behind} behind` : `On ${d.branch}, no upstream`,
-        d?.behind ? t.foreground : t.muted)));
+      // Up to date says nothing; the row says what is out of date.
+      const d = report.dotfiles, p = report.pi;
+      if (d?.behind !== 0 || d.fetched === false) out.push(line("Dotfiles", text(!d ? "Not installed" : d.behind ? `${d.behind} behind`
+        : d.fetched === false ? "Could not fetch: no SSH agent on the machine? Up to date with its last fetch" : `On ${d.branch}, no upstream`,
+        d?.behind || d?.fetched === false ? t.ansi3 : t.muted)));
+      if (p && (p.behind || !p.latest)) out.push(line("Pi", text(p.behind ? `${p.version}, ${p.latest !== p.version ? `archive has ${p.latest}` : "newer archive (packages)"}` : `${p.version}, archive share not readable`,
+        p.behind ? t.ansi3 : t.muted)));
     }
     out.push(line("Machine", text([host, !m ? "not in Herdr" : m.name !== host && m.name,
       report?.asics ? `${report.asics} ASIC${report.asics > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ")).font_family(mono())));

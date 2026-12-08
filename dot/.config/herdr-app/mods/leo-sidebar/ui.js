@@ -3,7 +3,8 @@
 
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { settings } from "herdr";
+import { run, settings } from "herdr";
+import { outdatedOf } from "./live.js";
 
 export const mono = () => settings().font_family || "JetBrains Mono";
 
@@ -66,11 +67,19 @@ export function cells(t, steps, max = 22) {
     .children(shown.map((s) => div().w(5).h(12).flex_none().rounded(1.5).bg(color(s)).when(s.endedAt == null, (el) => el.opacity(0.45))));
 }
 
-/** The machine a card is on, quiet: a server (or monitor, this computer) and its name. */
+/** The machine a card is on, quiet: a server (or monitor, this computer) and its name. Amber with an up
+ *  arrow while it is out of date (dotfiles or Pi); a click opens the Machines panel, where Update is. */
 export function machineTag(t, machine) {
-  return h_flex().flex_none().gap(4).items_center().font_family(mono()).text_size(11.5).text_color(t.muted)
+  const stale = outdatedOf(machine);
+  return h_flex().flex_none().gap(4).items_center().font_family(mono()).text_size(11.5).text_color(stale.length ? t.ansi3 : t.muted)
+    .when(stale.length > 0, (el) => el.id(`outdated-${machine}`).px(4).mx(-4).rounded(5).bg(t.ansi3 + "26")
+      .hover((s) => s.bg(t.ansi3 + "40")).tooltip(`Out of date: ${stale.join(" · ")}. Opens Machines`)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); run("leo-tabs.machines"); }))
     .child(chrome(machine ? "server" : "monitor", 11))
-    .child(machine || "this computer");
+    .child(machine || "this computer")
+    .when(stale.length > 0, (el) => el.child(icon("arrow-up", 11)));
 }
 
 /** The loud strip under a card whose machine is not answering. Null when it is. */

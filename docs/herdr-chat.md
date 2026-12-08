@@ -80,7 +80,7 @@ Pi event announces (a typed draft, entries from other extensions) is picked up w
 ```
 
 `cache` is set when the provider's prompt cache no longer holds the conversation and sending it
-again costs at least $0.10 (`usd`, for `tokens` at the model's cache-write price, or its input price
+again costs at least $1 (`usd`, for `tokens` at the model's cache-write price, or its input price
 when it declares no cache). `reason` is `idle`: the model's cache lifetime (`promptCache.short`, 5
 minutes for Claude) passed since its last request (`since`, ms: its last reply, or a cache-warming
 refresh of Pi's), or `model`: the session has not used this model yet (`since` null). Models that
@@ -293,7 +293,7 @@ when there is none.
 
 Every model with credentials. `scoped` marks the scope (all false when there is none), `current` the model in use.
 `rebill` is `cache.usd` as it would be on that model (null when that model's cache is warm or the cost
-is small): what the next prompt costs after switching to it.
+is below $0.10): what the next prompt costs after switching to it.
 
 Pi resolves its scope once, at startup, and gives extensions no way to change it. A `scope` command
 therefore changes what the chat offers and cycles through at once (for every session of this Pi
@@ -329,6 +329,14 @@ exist yet while `entries` already counts the model and thinking entries Pi holds
 are appended synchronously, so the file has an entry by the time `entries` counts it.
 The file holds every branch: the conversation is the path from `state.leaf` back to the root
 through `parentId`. A tree move without summary or label adds no entry; only `leaf` changes.
+
+What the prompt cache cost shows as cards in the conversation, read from the file as Pi's own
+transcript notices are. A reply that sent again prompt tokens the request before it had sent is a
+cache miss (Pi's `cache-stats.js` rule, shown from 20k tokens or $0.10). Its card comes before the
+turn's work: "Cache miss after 22h 6m idle", "mid-turn, 27m between requests" (a long tool run),
+or "after a model switch", with the tokens and what they cost over a cache hit. Pi's warming
+refreshes (`usage` entries of kind `cache_warm`) come after the turn they kept warm, back-to-back
+ones in one card with their count and total cost.
 
 ## The mod
 

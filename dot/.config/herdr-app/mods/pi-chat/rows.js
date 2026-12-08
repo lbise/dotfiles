@@ -1,5 +1,7 @@
 // The conversation as the rows the timeline draws: each turn becomes its message,
 // its work line, its answer and its changed files; a compaction running now, its line.
+// What the prompt cache cost shows as cards: a miss before the work that paid it, the
+// refreshes after the turn they kept warm.
 
 import { isLive } from "./model/live.js";
 import { splitSkill } from "./model/transcript.js";
@@ -21,17 +23,22 @@ export function conversationRows(chat, sent, pictures = new Map()) {
     if (turn === sentBefore) rows.push(sentRow(sent, chat));
     if (turn.user && turn.user.dismissed) rows.push({ key: `${turn.key}:user`, kind: "dismissed", estimate: 30 });
     else if (turn.user) rows.push({ key: `${turn.key}:user`, kind: "user", estimate: userEstimate(pictures.get(turn.key)), text: turn.user.text, skill: turn.user.skill, images: turn.user.images.length, pictures: pictures.get(turn.key) || [], turn });
+    const cache = turn.cache || [];
+    for (const event of cache) if (event.kind === "miss") rows.push(cacheRow(turn, event));
     const thought = turn.narration.some((part) => part.thought);
     if (turn.steps.length || turn.live || thought) rows.push({ key: `${turn.key}:work`, kind: "work", estimate: 44, turn });
     else for (const note of turn.notes) rows.push({ key: `${turn.key}:${note.key}`, kind: "note", estimate: 30, note });
     if (turn.answer) rows.push({ key: `${turn.key}:answer`, kind: "answer", estimate: 120, turn });
     if (turn.error || turn.aborted) rows.push({ key: `${turn.key}:end`, kind: "end", estimate: 30, turn });
     if (turn.files.length && !turn.live) rows.push({ key: `${turn.key}:files`, kind: "files", estimate: 48 + 34 * turn.files.length, turn });
+    for (const event of cache) if (event.kind === "warm") rows.push(cacheRow(turn, event));
   }
   if (sent && !sentBefore) rows.push(sentRow(sent, chat));
   if (!chat.file && chat.state && chat.state.status === "compacting") rows.push({ key: "compacting", kind: "compacting", estimate: 44 });
   return rows;
 }
+
+const cacheRow = (turn, event) => ({ key: `${turn.key}:${event.key}`, kind: "cache", estimate: 74, event });
 
 // A message, and the row of its pictures (turn.js PICTURE_H) when it has some.
 const userEstimate = (pictures) => (pictures && pictures.length ? 64 + 248 : 64);

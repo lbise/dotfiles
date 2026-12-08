@@ -23,6 +23,7 @@ test("a turn with no tools is a user message and an answer", () => {
     steps: [],
     narration: [{ key: `${reply}:0`, text: "hm", beforeStep: 0, thought: true }],
     notes: [],
+    cache: [],
     answer: "Adaptive **frequency** hopping.",
     files: [],
     startedAt: Date.parse("2026-01-01T10:00:01.000Z"),
@@ -503,4 +504,68 @@ test("an older ask_user answer, a dismissed one, and one whose message still run
   t = read(s.lines);
   assert.deepEqual(t.turns.map((turn) => turn.user && turn.user.text), ["Go", "B", "", "Ada"]);
   assert.deepEqual(t.turns[2].steps.map((step) => step.id), ["c3", "c4"]);
+});
+
+// Usage as Pi bills Claude: $5/M to write the cache, $0.20/M to read it.
+const billed = (read, written, input = 0) => ({
+  usage: { input, cacheRead: read, cacheWrite: written, cost: { input: input * 5e-6, cacheRead: read * 2e-7, cacheWrite: written * 5e-6, total: input * 5e-6 + read * 2e-7 + written * 5e-6 } },
+});
+
+test("a reply that writes again what the cache held is a cache miss on its turn", () => {
+  const s = session();
+  s.user("start");
+  s.assistant([text("one")], "stop", billed(0, 100_000));
+  const second = s.user("go on", 10 * 60_000);
+  const reply = s.assistant([text("two")], "stop", billed(0, 120_000), 30_000);
+  const t = read(s.lines);
+  assert.deepEqual(t.turns[0].cache, []); // the first request has nothing to miss
+  const [miss] = t.turns[1].cache;
+  assert.equal(t.turns[1].key, second);
+  assert.equal(miss.key, `${reply}:miss`);
+  assert.equal(miss.kind, "miss");
+  assert.equal(miss.tokens, 100_000);
+  // 100k at $5/M; no read seen yet to price what it would have cost cached (Pi asks its model registry: $0.48)
+  assert.equal(miss.usd.toFixed(2), "0.50");
+  assert.equal(miss.provider, "anthropic");
+  assert.equal(miss.idleMs, 10 * 60_000 + 1000);
+  assert.equal(miss.modelChanged, false);
+  assert.equal(miss.during, false);
+});
+
+test("a miss after a long tool run is one during the turn", () => {
+  const s = session();
+  s.user("start");
+  s.assistant([call("c1", "bash", { command: "make hil" })], "toolUse", billed(0, 100_000));
+  s.result("c1", "bash", "ok", {}, 20 * 60_000);
+  s.assistant([text("done")], "stop", billed(0, 101_000));
+  const [miss] = read(s.lines).turns[0].cache;
+  assert.equal(miss.during, true);
+});
+
+test("cache hits, small misses and misses after a compaction show nothing", () => {
+  const s = session();
+  s.user("start");
+  s.assistant([text("one")], "stop", billed(0, 100_000));
+  s.user("hit");
+  s.assistant([text("two")], "stop", billed(100_000, 5_000));
+  s.user("small");
+  s.assistant([text("three")], "stop", billed(95_000, 15_000)); // 10k missed: $0.05
+  s.entry({ type: "compaction", summary: "Short.", firstKeptEntryId: "e1", tokensBefore: 110_000 });
+  s.user("after");
+  s.assistant([text("four")], "stop", billed(0, 20_000));
+  const t = read(s.lines);
+  assert.ok(t.turns.every((turn) => turn.cache.length === 0));
+});
+
+test("cache refreshes count on the last turn, together while nothing comes between", () => {
+  const s = session();
+  s.user("start");
+  s.assistant([text("one")], "stop", billed(0, 200_000));
+  const warm = s.entry({ type: "usage", kind: "cache_warm", provider: "anthropic", model: "claude-test", ...billed(200_000, 0) }, 4 * 60_000);
+  s.entry({ type: "usage", kind: "cache_warm", provider: "anthropic", model: "claude-test", ...billed(200_000, 0) }, 4 * 60_000);
+  s.user("back", 2 * 60_000);
+  s.assistant([text("two")], "stop", billed(200_000, 1_000)); // warm: no miss
+  const t = read(s.lines);
+  assert.deepEqual(t.turns[0].cache, [{ key: warm, kind: "warm", tokens: 200_000, usd: 0.08, provider: "anthropic", count: 2 }]);
+  assert.deepEqual(t.turns[1].cache, []);
 });

@@ -13,8 +13,10 @@ type PricedModel = {
   cost?: { input?: number; cacheWrite?: number };
 };
 
-/** Below this, a cold cache is not worth a warning. */
+/** Below this, a cold cache is not worth a mention (the model picker's re-bill). */
 export const MIN_REBILL_USD = 0.1;
+/** Below this, a cold cache is not worth the card over the reply box (state.json's `cache`). */
+export const WARN_REBILL_USD = 1;
 
 export type ColdCache = { reason: "idle" | "model"; tokens: number; usd: number; since: number | null };
 
@@ -27,10 +29,10 @@ export function rebillUsd(model: PricedModel, tokens: number): number {
 }
 
 /**
- * The re-bill the next prompt on `model` costs, or null when its cache is warm, unknown or the cost is small.
+ * The re-bill the next prompt on `model` costs, or null when its cache is warm, unknown or the cost is below `min`.
  * @param lastUsed Model key -> epoch ms of its last request in this session.
  */
-export function coldCache(model: PricedModel | undefined, tokens: number | null, lastUsed: Map<string, number>, now: number): ColdCache | null {
+export function coldCache(model: PricedModel | undefined, tokens: number | null, lastUsed: Map<string, number>, now: number, min = MIN_REBILL_USD): ColdCache | null {
   if (!model || !tokens || !lastUsed.size) return null; // nothing sent yet: nothing to lose
   const since = lastUsed.get(modelKey(model));
   const ttl = model.promptCache?.short;
@@ -39,7 +41,7 @@ export function coldCache(model: PricedModel | undefined, tokens: number | null,
   else if (ttl && now - since > ttl * 1000) reason = "idle";
   else return null;
   const usd = rebillUsd(model, tokens);
-  return usd >= MIN_REBILL_USD ? { reason, tokens, usd, since: since ?? null } : null;
+  return usd >= min ? { reason, tokens, usd, since: since ?? null } : null;
 }
 
 /** Each model's last reply in the session entries. */

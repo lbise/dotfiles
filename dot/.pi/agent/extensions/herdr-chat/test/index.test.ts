@@ -287,15 +287,21 @@ test("a cold cache is published with its re-bill, and a reply or a warming refre
   const h = setup();
   h.ctx.model = { ...model, promptCache: { short: 300 }, cost: { input: 4, cacheWrite: 5 } };
   h.ctx.modelRegistry.getAvailable = () => [h.ctx.model, { provider: "openai", id: "gpt-6", cost: { input: 2 } }];
-  h.ctx.getContextUsage = () => ({ tokens: 150_000, contextWindow: 1_000_000, percent: 15 });
+  let tokens = 150_000;
+  h.ctx.getContextUsage = () => ({ tokens, contextWindow: 400_000, percent: 0 });
   h.entries.push({ type: "message", message: { role: "assistant", provider: "anthropic", model: "claude-opus-5-5", timestamp: Date.now() - 3_600_000 } });
   await h.emit("session_start");
-  const cold = await until(() => h.state().cache, "cold cache");
-  assert.equal(cold.reason, "idle");
-  assert.equal(cold.usd, 0.75);
+  // $0.75: the picker names it, the card waits for $1.
   h.send({ type: "list", what: "models" });
   const list = await until(() => JSON.parse(readFileSync(join(h.dir, "models.json"), "utf8")), "models.json");
   assert.deepEqual(list.items.map((m: any) => [m.id, m.rebill]), [["claude-opus-5-5", 0.75], ["gpt-6", 0.3]]);
+  assert.equal(h.state().cache, null);
+
+  tokens = 300_000;
+  h.entries.push({ type: "custom" }); // a new entry makes build() read the context again
+  const cold = await until(() => h.state().cache, "cold cache");
+  assert.equal(cold.reason, "idle");
+  assert.equal(cold.usd, 1.5);
 
   await h.emit("cache_warming_decision", { action: "warm" });
   await until(() => h.state().cache === null, "warm after a refresh");

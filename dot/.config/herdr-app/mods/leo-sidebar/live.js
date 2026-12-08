@@ -33,6 +33,14 @@ export function setHidden(machine, hide) {
   setShared(HIDDEN, [...set]);
 }
 
+/** What an update would bring to Herdr machine `machine` ("dotfiles 3 behind", "Pi 1.8.0"), from the Machines
+ *  mod's probes (shared "machines.hosts" and "machines.reports", probe.py "outdated"); empty when up to date or unknown. */
+export function outdatedOf(machine) {
+  const host = machine && (shared("machines.hosts") ?? []).find((h) => h.name === machine)?.host;
+  const probed = host && shared("machines.reports")?.[host];
+  return probed && !probed.error ? probed.report?.outdated ?? [] : [];
+}
+
 /** The machine an address like "2-uboard311/t7" is on; null for this computer. */
 export const machineOf = (address) => (address.includes("/") ? address.slice(0, address.lastIndexOf("/")) : null);
 

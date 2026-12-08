@@ -10,6 +10,7 @@ import { STEP_CELL, stepCell } from "./cells.js";
 import { markdown } from "./markdown.js";
 import { fileDiff, liveTail, stepList, stepVerb } from "./steps.js";
 import { subagentNote } from "./subagents.js";
+import { cacheEventCard } from "./cache.js";
 import { mono, icon, monoLine } from "./ui.js";
 
 // What a work line holds besides its cells: the words, the chevron, the count.
@@ -370,6 +371,7 @@ export function drawRow(item, ui) {
       .when(!item.turn.live && !waitsOn(ui, item.turn), (el) => el.child(answerFooter(ui, id, item.turn)));
   }
   if (item.kind === "files") return files(t, item.turn, ui.chat, item.key);
+  if (item.kind === "cache") return cacheEventCard(t, item.key, item.event);
   if (item.kind === "end") {
     const error = item.turn.error;
     if (!error) return quiet(t, "Stopped.");

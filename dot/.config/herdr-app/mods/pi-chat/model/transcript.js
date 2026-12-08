@@ -73,6 +73,29 @@ import { DETAIL_MAX, clip, fileChange, stepDetail, stepKind, stepLabel, writeDif
  * @property {number} beforeStep Index in `steps` of the step it precedes.
  * @property {TaskRef} [task] A delegate completion's subagent.
  *
+ * @typedef {object} CacheEvent What the provider's prompt cache cost on top of the replies: a reply
+ *   that sent again what the cache had lost (Pi's "Cache miss" notice), or Pi's refreshes keeping it warm.
+ * @property {string} key
+ * @property {"miss"|"warm"} kind
+ * @property {number} tokens Miss: tokens billed again. Warm: the context kept.
+ * @property {number} usd Miss: paid over the cache-read price. Warm: what the refreshes cost.
+ * @property {string} provider
+ * @property {number} [idleMs] Miss: since the request before it.
+ * @property {boolean} [modelChanged] Miss: that request used another model.
+ * @property {boolean} [during] Miss: not on the turn's first reply (a long tool run, say), so Pi was not idle.
+ * @property {number} [count] Warm: refreshes in a row.
+ *
+ * @typedef {object} Prompt A request's prompt as billed, for cache misses.
+ * @property {number} tokens input + cache read + cache write.
+ * @property {number} read Tokens read from the cache.
+ * @property {number} written Tokens written to the cache.
+ * @property {number} paidUsd USD of the input and cache-write tokens.
+ * @property {number} readUsd USD of the cache reads.
+ * @property {number} totalUsd
+ * @property {string} provider
+ * @property {string} model `provider/id`.
+ * @property {number|null} at When it was sent, epoch ms.
+ *
  * @typedef {object} Turn From one user message to the next.
  * @property {string} key Stable for the life of the turn; use it as the list key.
  * @property {UserMessage|null} user Null when the turn was not opened by the user: an extension's message, or history that starts mid-turn.
@@ -81,6 +104,7 @@ import { DETAIL_MAX, clip, fileChange, stepDetail, stepKind, stepLabel, writeDif
  * @property {Step[]} steps
  * @property {Narration[]} narration
  * @property {Note[]} notes
+ * @property {CacheEvent[]} cache Misses its replies paid, then the refreshes while it was the last turn.
  * @property {string} answer The assistant's text after the last tool call, as markdown.
  * @property {ChangedFile[]} files Files changed by the edit and write calls that succeeded.
  * @property {number|null} startedAt Epoch ms on the agent's machine.
@@ -114,18 +138,21 @@ import { DETAIL_MAX, clip, fileChange, stepDetail, stepKind, stepLabel, writeDif
  * @property {Map<string, string>} keys Internal: entry id to turn key, where the key is not the entry id.
  * @property {string|null} reserved Internal: the key promised to the next turn (see mergeLive).
  * @property {{ step: Step, turn: Turn, entry: Entry }|null} asked Internal: an answered ask_user call whose message still has steps running.
+ * @property {{ tokens: number, model: string, at: number|null, cached: boolean, readRate: number }|null} prev Internal: the last
+ *   request on the branch (reply or cache refresh), as Pi's cache-miss notice compares with it; null after a compaction.
  *
  * @typedef {object} Entry One line of the file, reduced to what the chat keeps.
  * @property {string} id
  * @property {string|null} parentId
  * @property {number|null} at When it was written, epoch ms.
- * @property {"skip"|"user"|"assistant"|"result"|"note"} kind
+ * @property {"skip"|"user"|"assistant"|"result"|"note"|"warm"} kind `warm`: one of Pi's cache-warming refreshes.
  * @property {UserMessage} [user]
  * @property {Array<{ key: string, text: string, thought?: boolean } | { call: Omit<Step, "result"> }>} [parts] Assistant: text and tool calls, in order.
  * @property {string} [stop] Assistant: the stop reason.
  * @property {string|null} [error] Assistant.
  * @property {Turn["model"]} [model] Assistant.
  * @property {number} [cost] Assistant: USD.
+ * @property {Prompt} [prompt] Assistant and warm.
  * @property {string} [callId] Result.
  * @property {boolean} [ok] Result.
  * @property {number} [durationMs] Result.
@@ -188,6 +215,7 @@ export function createTranscript(cwd) {
     keys: new Map(),
     reserved: null,
     asked: null,
+    prev: null,
   };
 }
 
@@ -283,6 +311,7 @@ export function newTurn(key, user) {
     steps: [],
     narration: [],
     notes: [],
+    cache: [],
     answer: "",
     files: [],
     startedAt: null,
@@ -319,6 +348,9 @@ function reduce(raw, cwd) {
     note(entry, "custom", String(raw.customType || ""), blocksText(raw.content));
     entry.hidden = raw.display !== true;
     if (raw.customType === "delegate-completion") taskRef(entry, raw.details);
+  } else if (raw.type === "usage" && raw.kind === "cache_warm") {
+    entry.kind = "warm";
+    entry.prompt = prompt(raw.usage, raw.provider, raw.model, entry.at);
   }
   // The rest (model and thinking changes, labels, usage, extension state, context
   // edits, session info) shows nowhere in the conversation, but stays a tree node.
@@ -362,6 +394,7 @@ function reduceMessage(entry, message, cwd) {
     entry.error = message.stopReason === "error" ? clip(String(message.errorMessage || "error"), TEXT_MAX) : null;
     entry.model = typeof message.model === "string" ? { provider: String(message.provider || ""), id: message.model } : null;
     entry.cost = Number.isFinite(message.usage?.cost?.total) ? message.usage.cost.total : 0;
+    entry.prompt = prompt(message.usage, message.provider, message.model, Number.isFinite(message.timestamp) ? message.timestamp : entry.at);
     entry.parts = [];
     content.forEach((/** @type {any} */ block, /** @type {number} */ index) => {
       if (!block) return;
@@ -408,6 +441,30 @@ function reduceMessage(entry, message, cwd) {
     note(entry, "bash", String(message.command || ""), message.output);
   }
   // System messages carry the prompt and the tools: not conversation.
+}
+
+/**
+ * @param {any} usage Pi's Usage.
+ * @param {unknown} provider
+ * @param {unknown} model
+ * @param {number|null} at
+ * @returns {Prompt}
+ */
+function prompt(usage, provider, model, at) {
+  const n = (/** @type {unknown} */ value) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+  const u = usage && typeof usage === "object" ? usage : {};
+  const cost = u.cost && typeof u.cost === "object" ? u.cost : {};
+  return {
+    tokens: n(u.input) + n(u.cacheRead) + n(u.cacheWrite),
+    read: n(u.cacheRead),
+    written: n(u.cacheWrite),
+    paidUsd: n(cost.input) + n(cost.cacheWrite),
+    readUsd: n(cost.cacheRead),
+    totalUsd: n(cost.total),
+    provider: String(provider || ""),
+    model: `${provider}/${model}`,
+    at,
+  };
 }
 
 /**
@@ -525,6 +582,7 @@ function rebuild(transcript) {
   transcript.unresolved = [];
   transcript.pending = [];
   transcript.asked = null;
+  transcript.prev = null;
   // A key promised to the next turn is for a new entry, which only the tip can be.
   const reserved = transcript.reserved;
   transcript.reserved = null;
@@ -580,6 +638,9 @@ function touch(turn, at) {
 function fold(transcript, entry) {
   if (entry.kind === "skip") return;
   if (entry.kind === "result") return foldResult(transcript, entry);
+  if (entry.kind === "warm") return foldWarm(transcript, entry);
+  // The context changed on purpose: the next prompt is new, not billed again.
+  if (entry.kind === "note" && (entry.note === "compaction" || entry.note === "branch")) transcript.prev = null;
   let turn = transcript.current;
   if (entry.kind === "user") {
     turn = open(transcript, entry, entry.user);
@@ -626,12 +687,66 @@ function foldAssistant(transcript, turn, entry) {
     transcript.steps.set(step.id, { step, turn });
   }
   turn.answer = transcript.pending.map((text) => text.text).join("\n\n");
+  if (entry.prompt) {
+    const miss = cacheMiss(transcript, entry.prompt);
+    if (miss) turn.cache.push({ key: `${entry.id}:miss`, ...miss, during: turn.lastId !== null });
+  }
   if (entry.model) turn.model = entry.model;
   turn.cost += entry.cost || 0;
   turn.lastId = entry.id;
   turn.error = entry.error;
   turn.aborted = entry.stop === "aborted";
   turn.done = entry.stop !== "toolUse";
+}
+
+// Pi's own cut-offs (cache-stats.js): below 1024 tokens a miss is cache breakpoint noise; its
+// notice shows from 20k tokens or $0.10.
+const MISS_NOISE_TOKENS = 1024;
+const MISS_SHOWN_TOKENS = 20000;
+const MISS_SHOWN_USD = 0.1;
+
+/**
+ * The cache miss a request paid, as Pi counts it: prompt tokens the request before it had sent
+ * that were not read from the cache. Makes the request the one the next compares with.
+ * @param {Transcript} transcript
+ * @param {Prompt} p
+ * @returns {Omit<CacheEvent, "key">|null}
+ */
+function cacheMiss(transcript, p) {
+  const prev = transcript.prev;
+  if (p.tokens <= 0) return null; // a failed request: the one before stays the reference
+  const cached = p.read + p.written > 0;
+  const readRate = p.read > 0 ? p.readUsd / p.read : prev ? prev.readRate : 0;
+  transcript.prev = { tokens: p.tokens, model: p.model, at: p.at, cached: cached || (prev ? prev.cached : false), readRate };
+  // A provider that never reported caching has nothing to miss.
+  if (!prev || (!cached && !prev.cached)) return null;
+  const missed = Math.min(prev.tokens, p.tokens) - p.read;
+  if (missed <= MISS_NOISE_TOKENS) return null;
+  const paid = p.tokens - p.read;
+  const usd = missed * Math.max(0, (paid > 0 ? p.paidUsd / paid : 0) - readRate);
+  if (missed < MISS_SHOWN_TOKENS && usd < MISS_SHOWN_USD) return null;
+  const idleMs = prev.at !== null && p.at !== null ? Math.max(0, p.at - prev.at) : 0;
+  return { kind: "miss", tokens: missed, usd, provider: p.provider, idleMs, modelChanged: p.model !== prev.model };
+}
+
+/**
+ * One of Pi's cache refreshes: counted on the last turn, back-to-back ones together.
+ * @param {Transcript} transcript
+ * @param {Entry} entry
+ */
+function foldWarm(transcript, entry) {
+  const p = /** @type {Prompt} */ (entry.prompt);
+  cacheMiss(transcript, p);
+  const turn = transcript.current;
+  if (!turn) return;
+  const last = turn.cache[turn.cache.length - 1];
+  if (last && last.kind === "warm") {
+    last.count = (last.count || 1) + 1;
+    last.usd += p.totalUsd;
+    last.tokens = p.tokens;
+  } else {
+    turn.cache.push({ key: entry.id, kind: "warm", tokens: p.tokens, usd: p.totalUsd, provider: p.provider, count: 1 });
+  }
 }
 
 /**

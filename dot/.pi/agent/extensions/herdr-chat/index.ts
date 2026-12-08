@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
 
 import { createAsker, describeAnswer, MAX_QUESTIONS, type Question, readQuestions } from "./ask.ts";
-import { coldCache, lastReplies, modelKey } from "./cache.ts";
+import { coldCache, lastReplies, modelKey, WARN_REBILL_USD } from "./cache.ts";
 import { type Command, takeInbox } from "./inbox.ts";
 import { type SessionInfo, sessionItems, treeItems } from "./lists.ts";
 import { type LoginRuntime, runLogin } from "./login.ts";
@@ -324,7 +324,7 @@ export function activate(
       models: cycleModels(c).map(modelRef),
       thinkingLevels: thinkingLevels(c.model),
       context,
-      cache: coldCache(c.model, context.tokens, lastUsed, Date.now()),
+      cache: coldCache(c.model, context.tokens, lastUsed, Date.now(), WARN_REBILL_USD),
       cost,
       git,
       usage,

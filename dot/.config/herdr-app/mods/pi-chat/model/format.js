@@ -222,3 +222,35 @@ export function cacheNotice(cache, provider) {
     text: `The next prompt costs ≈ ${formatRebill(cache.usd, provider)}.`,
   };
 }
+
+/** 45s, 14m, 1h 5m, 3d 2h: an idle gap, to the minute. */
+function idleFor(ms) {
+  const minutes = Math.round(ms / 60000);
+  if (minutes < 1) return `${Math.round(ms / 1000)}s`;
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours}h ${minutes % 60}m`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+/**
+ * A cache card in the conversation: a reply that paid for the whole context again, or Pi's
+ * refreshes that kept the cache warm.
+ * @param {import("./transcript.js").CacheEvent} event
+ * @returns {{ title: string, text: string }}
+ */
+export function cacheEventNotice(event) {
+  const cost = formatRebill(event.usd, event.provider);
+  if (event.kind === "warm") {
+    const count = event.count || 1;
+    return { title: "Cache kept warm", text: `${count} ${count === 1 ? "refresh" : "refreshes"} of ${formatTokens(event.tokens)} tokens: ${cost}.` };
+  }
+  const title = event.modelChanged
+    ? "Cache miss after a model switch"
+    : event.idleMs < 5 * 60000
+      ? "Cache miss"
+      : event.during
+        ? `Cache miss mid-turn, ${idleFor(event.idleMs)} between requests`
+        : `Cache miss after ${idleFor(event.idleMs)} idle`;
+  return { title, text: `${formatTokens(event.tokens)} tokens billed again: ${cost} more than a cache hit.` };
+}

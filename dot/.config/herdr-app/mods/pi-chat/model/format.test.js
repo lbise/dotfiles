@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cacheNotice, contextCells, errorText, formatCost, formatRebill, formatDuration, formatTokens, usageCells, usageGroups } from "./format.js";
+import { cacheEventNotice, cacheNotice, contextCells, errorText, formatCost, formatRebill, formatDuration, formatTokens, usageCells, usageGroups } from "./format.js";
 
 test("tokens", () => {
   assert.equal(formatTokens(113089), "113k");
@@ -130,4 +130,17 @@ test("cold cache notice", () => {
   const model = cacheNotice({ reason: "model", tokens: 150000, usd: 0.75, since: null }, "anthropic");
   assert.equal(model.title, "No cache on this model");
   assert.equal(model.text, "The next prompt costs ≈ $0.75.");
+});
+
+test("cache cards in the conversation", () => {
+  const miss = { key: "m", kind: "miss", tokens: 694000, usd: 3.33, provider: "github-copilot", idleMs: 22 * 3600000 + 6 * 60000, modelChanged: false };
+  assert.deepEqual(cacheEventNotice(miss), { title: "Cache miss after 22h 6m idle", text: "694k tokens billed again: $3.33 (333 credits) more than a cache hit." });
+  assert.equal(cacheEventNotice({ ...miss, idleMs: 14 * 60000 }).title, "Cache miss after 14m idle");
+  assert.equal(cacheEventNotice({ ...miss, idleMs: 3 * 86400000 }).title, "Cache miss after 3d 0h idle");
+  assert.equal(cacheEventNotice({ ...miss, idleMs: 60000 }).title, "Cache miss");
+  assert.equal(cacheEventNotice({ ...miss, idleMs: 46 * 60000, during: true }).title, "Cache miss mid-turn, 46m between requests");
+  assert.equal(cacheEventNotice({ ...miss, modelChanged: true }).title, "Cache miss after a model switch");
+  const warm = { key: "w", kind: "warm", tokens: 204050, usd: 0.08, provider: "anthropic", count: 2 };
+  assert.deepEqual(cacheEventNotice(warm), { title: "Cache kept warm", text: "2 refreshes of 204k tokens: $0.08." });
+  assert.equal(cacheEventNotice({ ...warm, count: 1 }).text, "1 refresh of 204k tokens: $0.08.");
 });

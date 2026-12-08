@@ -11,6 +11,8 @@ its runs (process cwd inside it) and latest sanity run. `journal` is the end of
 the Pi sessions started in one of those folders lately, read from Pi's own session files, so they are
 found on a machine without the extension too; `recording` says whether it has the extension (and the
 zsh hook, from the same dotfiles), without which its build.py and sanity runs go unrecorded.
+`pi` is the offline Pi runtime (pi_update.sh) against the newest archive on the share, and `outdated`
+says in words what an update would bring (dotfiles behind, a newer Pi archive); empty when current.
 
   (no option)  JSON for the mod
   --text       a few lines for people (dotfiles-fleet check)
@@ -25,6 +27,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -37,12 +40,15 @@ JOURNAL = HOME / ".local/state/andromeda-journal.jsonl"
 PI_SESSIONS = HOME / ".pi/agent/sessions"
 PI_JOURNAL = HOME / ".pi/agent/extensions/journal/index.ts"
 SESSION_DAYS = 30
+# As pi_update.sh: the runtime it installs, the archive it installed from and where it finds the newest.
+PI_RUNTIME = HOME / ".local/share/pi-runtime"
+PI_ARCHIVES = Path(os.environ.get("PI_ARCHIVES_DIR", "/mnt/ch03pool/murten_mirror/shannon/linux/tools/pi"))
 SANITY_URL = "https://ch03rdteam.phonak.com/shannon_sanity/{run}-{host}/index.html"
 
 
-def git(repo, *args, timeout=30):
+def git(repo, *args, timeout=30, env=None):
     try:
-        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout.strip() if r.returncode == 0 else None
@@ -52,10 +58,23 @@ def lines(text):
     return len(text.splitlines()) if text else 0
 
 
-def repo(path, name, src=True, fetch=False):
-    """A checkout's branch and the work in it that no remote has."""
-    if fetch:
-        git(path, "fetch", "-q", "--no-tags", timeout=15)
+def fetch(path):
+    """`git fetch`; True when it worked. Herdr runs the probe with an SSH_AUTH_SOCK that holds no key (gpg-agent's),
+    so a failed fetch is tried again through the agent forwarded by the latest ssh login, which socklink links at
+    its herdr path (scripts/herdr-socklink.sh)."""
+    env = dict(os.environ, GIT_SSH_COMMAND="ssh -o BatchMode=yes")
+    if git(path, "fetch", "-q", "--no-tags", timeout=15, env=env) is not None:
+        return True
+    link = f"/tmp/socklink-{os.getuid()}/herdr"
+    if not os.path.exists(link) or env.get("SSH_AUTH_SOCK") == link:
+        return False
+    return git(path, "fetch", "-q", "--no-tags", timeout=15, env=dict(env, SSH_AUTH_SOCK=link)) is not None
+
+
+def repo(path, name, src=True, fetch_first=False):
+    """A checkout's branch and the work in it that no remote has. `fetch_first`: fetched first, and says
+    whether that worked ("fetched"); when it did not, `behind` counts from the last fetch."""
+    fetched = fetch(path) if fetch_first else None
     branch = git(path, "symbolic-ref", "--short", "-q", "HEAD")
     counts = git(path, "rev-list", "--left-right", "--count", "HEAD...@{u}") if branch else None
     ahead, behind = (int(n) for n in counts.split()) if counts else (None, None)
@@ -75,6 +94,7 @@ def repo(path, name, src=True, fetch=False):
         "stashes": lines(git(path, "stash", "list")),
         # Commits on local branches that no remote branch has, extract_* snapshots included.
         "local": int(git(path, "rev-list", "--count", "--branches", "--not", "--remotes") or 0),
+        **({"fetched": fetched} if fetch_first else {}),
     }
 
 
@@ -196,7 +216,68 @@ def dotfiles():
     scripts = HOME / ".scripts"
     if not scripts.exists():
         return None
-    return repo(Path(os.path.realpath(scripts)).parent, "dotfiles", fetch=True)
+    return repo(Path(os.path.realpath(scripts)).parent, "dotfiles", fetch_first=True)
+
+
+def newest_archive():
+    """The newest offline Pi archive's name, as pi_update.sh picks it; None when the share can't be read.
+    Looked up in a thread given a few seconds, so a dead network mount can't hang the probe."""
+    found = []
+
+    def look():
+        try:
+            found.append(max(PI_ARCHIVES.glob("pi-v*-node*-offline-*.tar.gz"), key=lambda p: p.stat().st_mtime).name)
+        except (OSError, ValueError):
+            pass
+
+    t = threading.Thread(target=look, daemon=True)
+    t.start()
+    t.join(5)
+    return found[0] if found else None
+
+
+def pi():
+    """The offline Pi runtime: {version, latest, behind}; None on a machine without one (npm-installed Pi).
+    `behind`: pi_update.sh recorded another archive than the newest. One older than that record says nothing;
+    then the runtime is current when it was built with the newest archive: pi_package.sh names the archive after
+    the local time it started, and the manifest's CREATED_AT is that same moment in UTC."""
+    manifest = read(PI_RUNTIME / "manifest.env")
+    if not manifest:
+        return None
+    version = re.search(r"^PI_VERSION='?([^'\n]*)", manifest, re.M)
+    latest = newest_archive()
+    recorded = read(PI_RUNTIME / "archive").strip()
+    if not latest:
+        behind = False
+    elif recorded:
+        behind = recorded != latest
+    else:
+        built = re.search(r"^CREATED_AT='?([^'\n]*)", manifest, re.M)
+        stamp = re.search(r"-offline-(\d{8}_\d{6})\.tar\.gz$", latest)
+        try:
+            gap = abs(calendar.timegm(time.strptime(built.group(1), "%Y-%m-%dT%H:%M:%SZ"))
+                      - time.mktime(time.strptime(stamp.group(1), "%Y%m%d_%H%M%S")))
+        except (AttributeError, ValueError):
+            gap = None
+        behind = gap is None or gap > 5
+    return {
+        "version": version.group(1) if version else None,
+        "latest": re.match(r"pi-v(.+?)-node", latest).group(1) if latest else None,
+        "behind": behind,
+    }
+
+
+def outdated(dotfiles, pi):
+    """What an update would bring, in words: ["dotfiles 3 behind", "Pi 1.8.0"]; empty when up to date."""
+    out = []
+    if dotfiles and dotfiles["behind"]:
+        out.append(f"dotfiles {dotfiles['behind']} behind")
+    elif dotfiles and dotfiles.get("fetched") is False:
+        # Its remote could not be reached: up to date as far as it knows, which may be days old.
+        out.append("dotfiles unchecked")
+    if pi and pi["behind"]:
+        out.append(f"Pi {pi['latest']}" if pi["latest"] != pi["version"] else "Pi packages")
+    return out
 
 
 def journal():
@@ -253,12 +334,15 @@ def probe():
     host = socket.gethostname().split(".")[0]
     runs = running()
     roots = folders()
+    d, p = dotfiles(), pi()
     return {
         "host": host,
         "home": str(HOME),
         "asics": asics(host),
         "andromeda": [andromeda(root, host, runs) for root in roots],
-        "dotfiles": dotfiles(),
+        "dotfiles": d,
+        "pi": p,
+        "outdated": outdated(d, p),
         "runs": runs,
         "journal": journal(),
         "sessions": sessions(roots),
@@ -294,7 +378,10 @@ def text(report):
         work = [f"{r['name']} {r['branch']}" for r in a["repos"] if r["src"]]
         out.append(f"  {a['name']:<10} env {a['env']}: " + ", ".join(work))
     if d:
-        out.append("  dotfiles   " + (f"{d['behind']} behind" if d["behind"] else "up to date"))
+        out.append("  dotfiles   " + (f"{d['behind']} behind" if d["behind"] else "up to date") + ("" if d.get("fetched") is not False else " (fetch failed)"))
+    p = report["pi"]
+    if p:
+        out.append(f"  pi         {p['version']}" + (f", newer archive: {p['latest']}" if p["behind"] else "" if p["latest"] else ", archive share not readable"))
     for r in report["runs"]:
         out.append(f"  running    {r['tool']} {r['args']}" + ("" if r["mine"] else f" ({r['user']})"))
     for a in folders:

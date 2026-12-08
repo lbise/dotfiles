@@ -33,6 +33,13 @@ async function recordTheme(name) {
 /** The Redmine ticket the active space is named after ("#31511 subject": the Tickets mod names them so), or undefined. */
 const spaceTicket = () => /^#(\d+)(?:\s|$)/.exec(spaces().find((s) => s.active)?.name ?? "")?.[1];
 
+/** "2 machines out of date" from the Machines mod's probes (probe.py "outdated"); "" when none is. */
+function outdatedMachines() {
+  const reports = shared("machines.reports") ?? {};
+  const n = (shared("machines.hosts") ?? []).filter(h => !reports[h.host]?.error && reports[h.host]?.report?.outdated?.length).length;
+  return n ? `${n} machine${n > 1 ? "s" : ""} out of date` : "";
+}
+
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -262,13 +269,15 @@ export default class Tabs extends View {
     // Never an empty work area: the chat comes back once the maximized panel closes.
     if (panel?.hidden && find(root, "chat-view")?.hidden) this.restore(panel);
     // Icons only, named by their tooltip: the tabs get the room.
-    const panelButton = (id, label, icon) => {
+    // `warn`: an amber dot on the corner, and the tooltip says why.
+    const panelButton = (id, label, icon, warn = "") => {
       const on = panel && !panel.hidden && body?.active === id;
-      return div().id(`panel-${id}`).size(28).flex_none().flex().items_center().justify_center().rounded(7)
+      return div().id(`panel-${id}`).size(28).flex_none().flex().items_center().justify_center().rounded(7).relative()
         .bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop)
-        .tooltip(label).accessibility_label(label)
-        .on_click((_e, cx) => this.toggle(id, cx)).child(svg(icon).size(15));
+        .tooltip(warn ? `${label} · ${warn}` : label).accessibility_label(label)
+        .on_click((_e, cx) => this.toggle(id, cx)).child(svg(icon).size(15))
+        .when(Boolean(warn), el => el.child(div().absolute().top(4).right(4).size(6).rounded(3).bg(t.ansi3)));
     };
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_mouse_up("left", () => { this.pressed = null; })
@@ -288,7 +297,7 @@ export default class Tabs extends View {
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Diff", "mods/changes/changes.svg")))
       .child(panelButton("usage", "Usage", "mods/usage/usage.svg"))
       .child(panelButton("tickets", "Tickets", "mods/tickets/tickets.svg"))
-      .when(WORK, el => el.child(panelButton("machines", "Machines", "mods/machines/machines.svg")))
+      .when(WORK, el => el.child(panelButton("machines", "Machines", "mods/machines/machines.svg", outdatedMachines())))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

@@ -49,12 +49,14 @@ export class CardsView {
       this.tickets.load(source, cx);
     }
     cx.spawn(async (cx) => {
-      this.script ||= await readTextFile(`${appHome()}/mods/machines/probe.py`);
-      if (!this.script) return;
       const reports = /** @type {Record<string, any>} */ (shared(REPORTS) || {});
-      for (const { host, name } of this.tickets.hosts().values()) {
-        if (name && !this.probing.has(host) && Date.now() - (reports[host]?.at || 0) >= POLL_MS) this.probe(host, name, cx);
-      }
+      const due = [...this.tickets.hosts().values()]
+        .filter(({ host, name }) => name && !this.probing.has(host) && Date.now() - (reports[host]?.at || 0) >= POLL_MS);
+      if (!due.length) return;
+      // Read again each round: a reload keeps this view, and probe.py may have changed.
+      this.script = (await readTextFile(`${appHome()}/mods/machines/probe.py`).catch(() => "")) || this.script;
+      if (!this.script) return;
+      for (const { host, name } of due) this.probe(host, name, cx);
     });
     // Once the list is in, so a space is not named "#id" first, then "#id subject".
     if (source && this.tickets.results[source.name]?.state === "loading") return;
