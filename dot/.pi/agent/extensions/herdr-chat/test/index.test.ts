@@ -91,6 +91,7 @@ function setup({ hasUI = true, terminal = undefined as { kind: "herdr" | "rex"; 
     },
     sessionManager: {
       getEntries: () => [...entries],
+      getBranch: () => [...entries],
       getEntry: (id: string) => entries.find((e) => e.id === id),
       getLeafId: () => entries.at(-1)?.id ?? null,
       getTree: () => [] as any[],
@@ -600,6 +601,30 @@ test("running subagents from the delegate extension are published as tasks", asy
   assert.deepEqual((await until(() => h.state().tasks.length && h.state(), "tasks")).tasks, [row]);
   h.busHandlers.get("delegate:tasks")!([]);
   await until(() => h.state().tasks.length === 0, "tasks cleared");
+});
+
+test("a Copilot Fusion review shows as a step of the turn while it runs", async () => {
+  const h = setup();
+  await h.emit("session_start");
+  await h.emit("agent_start");
+  h.busHandlers.get("copilot-fusion:phase")!({ id: "r1", label: "Critique pass", model: "gpt-6-luna", startedAt: 5, endedAt: null });
+  const step = await until(() => h.state().turn?.steps[0], "review step");
+  assert.deepEqual(step, { id: "r1", kind: "other", name: "Fusion", label: "Critique pass by gpt-6-luna", startedAt: 5, endedAt: null });
+  h.busHandlers.get("copilot-fusion:phase")!({ id: "r1", label: "Critique pass", model: "gpt-6-luna", startedAt: 5, endedAt: 9, ok: true });
+  const done = await until(() => h.state().turn.steps[0].endedAt && h.state().turn.steps[0], "review done");
+  assert.deepEqual([done.endedAt, done.ok], [9, true]);
+});
+
+test("a virtual model's cold cache is priced on the model that answered last", async () => {
+  const h = setup();
+  const opus = { provider: "github-copilot", id: "claude-opus-5.5", promptCache: { short: 300 }, cost: { input: 4, cacheWrite: 5 } };
+  h.ctx.model = { provider: "github-copilot", id: "fusion-high", api: "pi-virtual", cost: { input: 0, cacheWrite: 0 } };
+  h.ctx.modelRegistry.find = (provider: string, id: string) => (provider === opus.provider && id === opus.id ? opus : undefined);
+  h.ctx.getContextUsage = () => ({ tokens: 300_000, contextWindow: 400_000, percent: 75 });
+  h.entries.push({ type: "message", message: { role: "assistant", provider: "github-copilot", model: "claude-opus-5.5", stopReason: "stop", timestamp: Date.now() - 3_600_000 } });
+  await h.emit("session_start");
+  const cold = await until(() => h.state().cache, "cold cache");
+  assert.deepEqual([cold.reason, cold.usd], ["idle", 1.5]);
 });
 
 test("parseTasks keeps known fields and fills the missing ones", () => {

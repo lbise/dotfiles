@@ -338,6 +338,17 @@ or "after a model switch", with the tokens and what they cost over a cache hit. 
 refreshes (`usage` entries of kind `cache_warm`) come after the turn they kept warm, back-to-back
 ones in one card with their count and total cost.
 
+Copilot Fusion (the `copilot-fusion` Pi extension, models `github-copilot/fusion-standard`,
+`fusion-high`, `fusion-max`) shows as VS Code shows it. Its `copilot-fusion` custom entries are cards
+before the work of the turn they open: the model Standard picked and GitHub's reason (or a move to a
+stronger model after a drift check), the workflow High/Max planned with each step's model and effort,
+and a review step's verdict, score, feedback and cost. Each reply carries `fusion` { level, model,
+phase, effort, pattern }; the line under the answer names the step ("Fusion High · Revision pass")
+before the model Pi recorded. A review runs between Pi's turns without a tool call, so the extension
+announces it on `copilot-fusion:phase` and this one publishes it as a step of the turn (`name` "Fusion",
+`label` "Critique pass by gpt-6-luna") while it runs. A virtual model has no price: `cache` is priced
+on the model that answered last.
+
 ## The mod
 
 One `exec` per poll returns `state.json`, a record separator, and the session file from the last

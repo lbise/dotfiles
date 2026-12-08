@@ -30,6 +30,7 @@ test("a turn with no tools is a user message and an answer", () => {
     endedAt: Date.parse("2026-01-01T10:00:19.000Z"),
     durationMs: 18000,
     model: { provider: "anthropic", id: "claude-test" },
+    fusion: null,
     cost: 0.25,
     lastId: reply,
     error: null,

@@ -4,13 +4,14 @@
 import { div, image } from "gpui-kit";
 import { openOverlay } from "herdr";
 import { Popup, h_flex, v_flex } from "gpui-base";
-import { errorText, formatCost, formatDuration } from "./model/format.js";
+import { errorText, formatCost, formatDuration, fusionStepLabel } from "./model/format.js";
 import { copyButton, hoverArea, typedText } from "./copy.js";
 import { STEP_CELL, stepCell } from "./cells.js";
 import { markdown } from "./markdown.js";
 import { fileDiff, liveTail, stepList, stepVerb } from "./steps.js";
 import { subagentNote } from "./subagents.js";
 import { cacheEventCard } from "./cache.js";
+import { fusionCard } from "./fusion.js";
 import { mono, icon, monoLine } from "./ui.js";
 
 // What a work line holds besides its cells: the words, the chevron, the count.
@@ -333,6 +334,7 @@ function answerFooter(ui, id, turn) {
       .child(icon(glyph, 13));
   const meta = [
     turn.endedAt ? stamp(turn.endedAt) : "",
+    fusionStepLabel(turn.fusion),
     turn.model ? [turn.model.provider, turn.model.id].filter(Boolean).join("/") : "",
     turn.cost ? formatCost(turn.cost) : "",
   ].filter(Boolean);
@@ -372,6 +374,7 @@ export function drawRow(item, ui) {
   }
   if (item.kind === "files") return files(t, item.turn, ui.chat, item.key);
   if (item.kind === "cache") return cacheEventCard(t, item.key, item.event);
+  if (item.kind === "fusion") return fusionCard(t, item.key, item.card);
   if (item.kind === "end") {
     const error = item.turn.error;
     if (!error) return quiet(t, "Stopped.");

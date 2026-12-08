@@ -67,11 +67,16 @@ import { DETAIL_MAX, clip, fileChange, stepDetail, stepKind, stepLabel, writeDif
  *
  * @typedef {object} Note Something that is neither the user nor the assistant.
  * @property {string} key
- * @property {"compaction"|"branch"|"custom"|"bash"} kind Context compacted (text: the summary), summary of a branch left behind, a message shown by an extension, a command the user ran with `!`.
+ * @property {"compaction"|"branch"|"custom"|"bash"|"fusion"} kind Context compacted (text: the summary), summary of a branch left behind, a message shown by an extension, a command the user ran with `!`, a Copilot Fusion card (`card`).
  * @property {string} title The extension's `customType`, or the command; else "".
  * @property {string} text At most 2000 characters.
  * @property {number} beforeStep Index in `steps` of the step it precedes.
  * @property {TaskRef} [task] A delegate completion's subagent.
+ * @property {FusionCard} [card] A Copilot Fusion card: the copilot-fusion extension's `Card`
+ *   (`route`: Standard's model and why; `plan`: High/Max's workflow and steps; `review`: a review step's verdict).
+ *
+ * @typedef {{ kind: string, level: string, [field: string]: any }} FusionCard
+ * @typedef {{ level: string, model: string, phase: string, effort?: string, pattern?: string }} FusionTag Which Copilot Fusion step wrote a reply.
  *
  * @typedef {object} CacheEvent What the provider's prompt cache cost on top of the replies: a reply
  *   that sent again what the cache had lost (Pi's "Cache miss" notice), or Pi's refreshes keeping it warm.
@@ -111,6 +116,7 @@ import { DETAIL_MAX, clip, fileChange, stepDetail, stepKind, stepLabel, writeDif
  * @property {number|null} endedAt Null while the turn is live.
  * @property {number|null} durationMs
  * @property {{ provider: string, id: string }|null} model The model that wrote the last reply.
+ * @property {FusionTag|null} [fusion] The Copilot Fusion step that wrote the last reply, when Fusion ran it.
  * @property {number} cost USD of the turn's replies, as their usage reports it.
  * @property {string|null} lastId Entry id of the turn's last reply.
  * @property {string|null} error Set when the turn ended in an error.
@@ -163,6 +169,8 @@ import { DETAIL_MAX, clip, fileChange, stepDetail, stepKind, stepLabel, writeDif
  * @property {string} [diff] Result: an edit's diff.
  * @property {boolean} [image] Result: it holds an image.
  * @property {TaskRef} [task] Result of a delegate call, or its completion note.
+ * @property {FusionCard} [card] Note: a Copilot Fusion card.
+ * @property {FusionTag|null} [fusion] Assistant.
  * @property {AskReply[]} [replies] Result of an ask_user call the user answered.
  * @property {boolean} [dismissed] Result of an ask_user call the user dismissed.
  */
@@ -287,6 +295,7 @@ export function trail(turn) {
     // Notes first: narration is set down together with the tool call it precedes,
     // so a note recorded at the same place came before that message.
     for (; n < turn.notes.length && turn.notes[n].beforeStep <= i; n++) {
+      if (turn.notes[n].kind === "fusion") continue; // drawn as cards around the work line
       rows.push({ type: "note", key: turn.notes[n].key, note: turn.notes[n] });
     }
     for (; t < turn.narration.length && turn.narration[t].beforeStep <= i; t++) {
@@ -318,6 +327,7 @@ export function newTurn(key, user) {
     endedAt: null,
     durationMs: null,
     model: null,
+    fusion: null,
     cost: 0,
     lastId: null,
     error: null,
@@ -348,6 +358,9 @@ function reduce(raw, cwd) {
     note(entry, "custom", String(raw.customType || ""), blocksText(raw.content));
     entry.hidden = raw.display !== true;
     if (raw.customType === "delegate-completion") taskRef(entry, raw.details);
+  } else if (raw.type === "custom" && raw.customType === "copilot-fusion" && raw.data && typeof raw.data.kind === "string") {
+    note(entry, "fusion", "", "");
+    entry.card = raw.data;
   } else if (raw.type === "usage" && raw.kind === "cache_warm") {
     entry.kind = "warm";
     entry.prompt = prompt(raw.usage, raw.provider, raw.model, entry.at);
@@ -393,6 +406,8 @@ function reduceMessage(entry, message, cwd) {
     entry.stop = message.stopReason;
     entry.error = message.stopReason === "error" ? clip(String(message.errorMessage || "error"), TEXT_MAX) : null;
     entry.model = typeof message.model === "string" ? { provider: String(message.provider || ""), id: message.model } : null;
+    const f = message.fusion;
+    entry.fusion = f && typeof f.model === "string" && typeof f.phase === "string" && typeof f.level === "string" ? f : null;
     entry.cost = Number.isFinite(message.usage?.cost?.total) ? message.usage.cost.total : 0;
     entry.prompt = prompt(message.usage, message.provider, message.model, Number.isFinite(message.timestamp) ? message.timestamp : entry.at);
     entry.parts = [];
@@ -650,7 +665,7 @@ function fold(transcript, entry) {
     if (turn && turn.done) turn = transcript.current = null;
     if (entry.hidden) return;
     if (!turn) turn = open(transcript, entry, null);
-    turn.notes.push({ key: entry.id, kind: entry.note, title: entry.title, text: entry.text, beforeStep: turn.steps.length, ...(entry.task && { task: entry.task }) });
+    turn.notes.push({ key: entry.id, kind: entry.note, title: entry.title, text: entry.text, beforeStep: turn.steps.length, ...(entry.task && { task: entry.task }), ...(entry.card && { card: entry.card }) });
   } else {
     if (!turn) turn = open(transcript, entry, null);
     foldAssistant(transcript, turn, entry);
@@ -692,6 +707,7 @@ function foldAssistant(transcript, turn, entry) {
     if (miss) turn.cache.push({ key: `${entry.id}:miss`, ...miss, during: turn.lastId !== null });
   }
   if (entry.model) turn.model = entry.model;
+  turn.fusion = entry.fusion || null;
   turn.cost += entry.cost || 0;
   turn.lastId = entry.id;
   turn.error = entry.error;

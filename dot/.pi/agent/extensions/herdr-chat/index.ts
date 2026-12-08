@@ -28,6 +28,7 @@ import { currentTerminal, sendArgs, stateDirName, type Terminal } from "./termin
 /** Sent by the usage extension: [{ key, text, label?, percent?, resets?, detail?, tone?, note?, noteTone? }] in footer order, plain text. */
 const USAGE_EVENT = "usage:status";
 const TASKS_EVENT = "delegate:tasks"; // the delegate extension's running subagents
+const FUSION_PHASE_EVENT = "copilot-fusion:phase"; // a Copilot Fusion review the copilot-fusion extension runs
 /**
  * Pi allows session control (new, resume, tree) only in a command handler, so the inbox runs this
  * command of its own through sendUserMessage: an extension command runs before anything reaches the
@@ -296,6 +297,20 @@ export function activate(
     return scoped.length ? scoped : available;
   }
 
+  /**
+   * The model the next prompt is billed on: a virtual model (Copilot Fusion, say) has no price of
+   * its own and routes to the model that answered last, so its cache is that model's.
+   */
+  function pricedModel(c: ExtensionContext) {
+    if (c.model?.api !== "pi-virtual") return c.model;
+    const entries = c.sessionManager.getBranch();
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const m = (entries[i] as any).type === "message" ? (entries[i] as any).message : null;
+      if (m?.role === "assistant" && m.stopReason !== "error" && m.stopReason !== "aborted") return c.modelRegistry.find(m.provider, m.model);
+    }
+    return undefined;
+  }
+
   function build() {
     const c = ctx!;
     const all = c.sessionManager.getEntries();
@@ -324,7 +339,7 @@ export function activate(
       models: cycleModels(c).map(modelRef),
       thinkingLevels: thinkingLevels(c.model),
       context,
-      cache: coldCache(c.model, context.tokens, lastUsed, Date.now(), WARN_REBILL_USD),
+      cache: coldCache(pricedModel(c), context.tokens, lastUsed, Date.now(), WARN_REBILL_USD),
       cost,
       git,
       usage,
@@ -700,6 +715,20 @@ export function activate(
         ...(typeof note === "string" && { note }),
         ...(typeof noteTone === "string" && { noteTone }),
       }));
+    if (ctx) publisher.schedule();
+  });
+
+  // A Fusion review runs between Pi's turns, with no tool call to show it: it becomes a step of the turn.
+  pi.events.on(FUSION_PHASE_EVENT, (data) => {
+    const d = data as { id?: unknown; label?: unknown; model?: unknown; startedAt?: unknown; endedAt?: unknown; ok?: unknown } | undefined;
+    if (!turn || typeof d?.id !== "string") return;
+    const found = turn.steps.find((s) => s.id === d.id);
+    if (found) {
+      found.endedAt = typeof d.endedAt === "number" ? d.endedAt : Date.now();
+      found.ok = d.ok !== false;
+    } else {
+      turn.steps.push({ id: d.id, kind: "other", name: "Fusion", label: `${d.label} by ${d.model}`, startedAt: typeof d.startedAt === "number" ? d.startedAt : Date.now(), endedAt: null });
+    }
     if (ctx) publisher.schedule();
   });
 

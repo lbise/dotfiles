@@ -254,3 +254,49 @@ export function cacheEventNotice(event) {
         : `Cache miss after ${idleFor(event.idleMs)} idle`;
   return { title, text: `${formatTokens(event.tokens)} tokens billed again: ${cost} more than a cache hit.` };
 }
+
+// Copilot Fusion, named as VS Code names it (copilotFusionProgress.ts).
+const FUSION_LEVELS = { standard: "Standard", high: "High", max: "Max" };
+const FUSION_PHASES = { primary: "Main pass", draft: "First pass", judge: "Review pass", critic: "Critique pass", repair: "Fix-up pass", revision: "Revision pass" };
+const FUSION_PATTERNS = { solo: "Single", cascade: "Cascade", critique: "Critique" };
+const fusionLevel = (level) => `Copilot Fusion ${FUSION_LEVELS[level] || level}`;
+const fusionPhase = (phase) => FUSION_PHASES[phase] || phase;
+
+/**
+ * Which Fusion step wrote a reply, for the line under the answer: "Fusion High · Revision pass".
+ * @param {import("./transcript.js").FusionTag|null|undefined} tag
+ */
+export function fusionStepLabel(tag) {
+  if (!tag) return "";
+  const level = `Fusion ${FUSION_LEVELS[tag.level] || tag.level}`;
+  return tag.phase === "primary" ? level : `${level} · ${fusionPhase(tag.phase)}`;
+}
+
+/**
+ * A Copilot Fusion card: its title, how it reads ("ok" approved, "warn" changes requested, "error"),
+ * its lines of text and its figures.
+ * @param {import("./transcript.js").FusionCard} card
+ * @returns {{ title: string, tone: "info"|"ok"|"warn"|"error", lines: string[], steps: Array<{ label: string, model: string, effort: string }>, meta: string }}
+ */
+export function fusionCardText(card) {
+  const none = { lines: [], steps: [], meta: "" };
+  if (card.kind === "route") {
+    return card.decision === "escalated"
+      ? { ...none, title: `${fusionLevel(card.level)} → ${card.model}`, tone: "info", lines: [`Moved from ${card.from}: the task got harder.`, card.reason].filter(Boolean) }
+      : { ...none, title: `${fusionLevel(card.level)} → ${card.model}`, tone: "info", lines: [card.reason].filter(Boolean) };
+  }
+  if (card.kind === "plan") {
+    const steps = (Array.isArray(card.steps) ? card.steps : []).map((s) => ({ label: fusionPhase(s.phase), model: String(s.model || ""), effort: s.effort || "" }));
+    return { ...none, title: `${fusionLevel(card.level)} · ${FUSION_PATTERNS[card.pattern] || card.pattern} workflow`, tone: "info", steps };
+  }
+  const head = `${fusionPhase(card.phase)} by ${card.model}`;
+  const meta = [Number.isFinite(card.durationMs) ? formatDuration(card.durationMs) : "", card.usd ? formatCost(card.usd) : ""].filter(Boolean).join(" · ");
+  if (card.error) return { ...none, title: `${head} failed`, tone: "error", lines: [String(card.error), "The answer stands."], meta };
+  const v = card.verdict;
+  if (!v) return { ...none, title: `${head}: no verdict`, tone: "warn", lines: ["The answer stands."], meta };
+  const score = Number.isFinite(v.score) ? ` · ${v.score}/5` : "";
+  if (v.assessment === "approve") return { ...none, title: `${head}: approved${score}`, tone: "ok", lines: [v.feedback].filter(Boolean), meta };
+  const issue = v.defect && v.defect.target ? `Issue: ${[v.defect.target, v.defect.evidence].filter(Boolean).join(" — ")}` : "";
+  const next = card.fix ? `${fusionPhase(card.fix.phase)} by ${card.fix.model} follows.` : "No fix step in this plan: the answer stands.";
+  return { ...none, title: `${head}: changes requested${score}`, tone: "warn", lines: [v.feedback, issue, next].filter(Boolean), meta };
+}

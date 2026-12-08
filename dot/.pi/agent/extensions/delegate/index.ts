@@ -126,6 +126,20 @@ function copy(progress: TaskProgress): TaskProgress {
   return { ...progress, activity: [...progress.activity] };
 }
 
+/**
+ * The parent's model as a child can run it. A virtual model (Copilot Fusion, say) routes inside the
+ * parent's runtime only: a child gets the model that answered last, else none (the run says so).
+ */
+function physicalModel(ctx: ExtensionContext) {
+  if (ctx.model?.api !== "pi-virtual") return ctx.model;
+  const branch = ctx.sessionManager.getBranch();
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const m = (branch[i] as any).type === "message" ? (branch[i] as any).message : undefined;
+    if (m?.role === "assistant" && m.stopReason !== "error" && m.stopReason !== "aborted") return ctx.modelRegistry.find(m.provider, m.model);
+  }
+  return undefined;
+}
+
 export default function delegateExtension(pi: ExtensionAPI) {
   const activeTaskIds = new Set<string>();
   const runs = new Map<string, Run>();
@@ -410,7 +424,7 @@ export default function delegateExtension(pi: ExtensionAPI) {
       const request: RunTaskRequest = {
         agent, title: params.title, prompt: params.prompt, taskId: params.task_id, shortcut,
         cwd: ctx.cwd, parentSessionPath: ctx.sessionManager.getSessionFile(), parentTools,
-        parentModel: ctx.model,
+        parentModel: physicalModel(ctx),
         parentThinking: ctx.thinkingLevel, modelRegistry: ctx.modelRegistry,
         projectTrusted: ctx.isProjectTrusted(),
       };

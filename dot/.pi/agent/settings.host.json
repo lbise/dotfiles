@@ -8,9 +8,10 @@
     "~/gitrepo/leo_dotfiles/dot/.pi/agent/extensions"
   ],
   "enabledModels": [
-    "github-copilot/claude-opus-5.5",
     "anthropic/claude-opus-5-5",
-    "github-copilot/gpt-6-luna"
+    "github-copilot/claude-opus-5.5",
+    "github-copilot/gpt-6-luna",
+    "github-copilot/fusion-high"
   ],
   "delegate": {
     "extensions": [
@@ -43,12 +44,14 @@
   ],
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-context-view\",\"scope\":\"user\"}": "0.9.1",
-    "{\"source\":\"npm:pi-footer\",\"scope\":\"user\"}": "0.5.1"
+    "{\"source\":\"npm:pi-footer\",\"scope\":\"user\"}": "0.5.1",
+    "{\"source\":\"npm:@pi-plugins/claude-oauth\",\"scope\":\"user\"}": "0.3.15"
   },
   "notices": {
     "cacheMisses": true,
     "cacheWarming": true,
     "compactionCosts": true,
     "reasoningDrops": true
-  }
+  },
+  "deviceId": "bd390918-cffa-4798-8487-3f7bc34adae3"
 }

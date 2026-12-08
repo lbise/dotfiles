@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cacheEventNotice, cacheNotice, contextCells, errorText, formatCost, formatRebill, formatDuration, formatTokens, usageCells, usageGroups } from "./format.js";
+import { cacheEventNotice, cacheNotice, fusionCardText, fusionStepLabel, contextCells, errorText, formatCost, formatRebill, formatDuration, formatTokens, usageCells, usageGroups } from "./format.js";
 
 test("tokens", () => {
   assert.equal(formatTokens(113089), "113k");
@@ -143,4 +143,34 @@ test("cache cards in the conversation", () => {
   const warm = { key: "w", kind: "warm", tokens: 204050, usd: 0.08, provider: "anthropic", count: 2 };
   assert.deepEqual(cacheEventNotice(warm), { title: "Cache kept warm", text: "2 refreshes of 204k tokens: $0.08." });
   assert.equal(cacheEventNotice({ ...warm, count: 1 }).text, "1 refresh of 204k tokens: $0.08.");
+});
+
+test("Copilot Fusion cards and step labels", () => {
+  const route = fusionCardText({ kind: "route", level: "standard", model: "mai-code-2-flash", reason: "Low complexity.", decision: "anchor" });
+  assert.deepEqual([route.title, route.lines], ["Copilot Fusion Standard → mai-code-2-flash", ["Low complexity."]]);
+  const moved = fusionCardText({ kind: "route", level: "standard", model: "claude-opus-5.5", decision: "escalated", from: "gpt-6-luna" });
+  assert.deepEqual(moved.lines, ["Moved from gpt-6-luna: the task got harder."]);
+  const plan = fusionCardText({ kind: "plan", level: "high", pattern: "critique", steps: [
+    { role: "draft", phase: "draft", model: "claude-opus-5.5", effort: "medium" },
+    { role: "critic", phase: "critic", model: "gpt-6-luna", effort: "high" },
+    { role: "revision", phase: "revision", model: "claude-opus-5.5" },
+  ] });
+  assert.equal(plan.title, "Copilot Fusion High · Critique workflow");
+  assert.deepEqual(plan.steps, [
+    { label: "First pass", model: "claude-opus-5.5", effort: "medium" },
+    { label: "Critique pass", model: "gpt-6-luna", effort: "high" },
+    { label: "Revision pass", model: "claude-opus-5.5", effort: "" },
+  ]);
+  const review = { kind: "review", level: "high", pattern: "critique", phase: "critic", model: "gpt-6-luna", durationMs: 20592, usd: 0.0012,
+    verdict: { assessment: "revise", score: 3, feedback: "Reject NaN TTLs.", defect: { target: "_deadline", evidence: "ttl <= 0 only" } },
+    fix: { phase: "revision", model: "claude-opus-5.5" } };
+  assert.deepEqual(fusionCardText(review), {
+    title: "Critique pass by gpt-6-luna: changes requested · 3/5", tone: "warn", steps: [], meta: "20s · <$0.01",
+    lines: ["Reject NaN TTLs.", "Issue: _deadline — ttl <= 0 only", "Revision pass by claude-opus-5.5 follows."],
+  });
+  assert.equal(fusionCardText({ ...review, verdict: { assessment: "approve", score: 5, feedback: "" } }).title, "Critique pass by gpt-6-luna: approved · 5/5");
+  assert.equal(fusionCardText({ ...review, verdict: undefined, error: "timeout" }).tone, "error");
+  assert.equal(fusionStepLabel({ level: "high", model: "claude-opus-5.5", phase: "revision" }), "Fusion High · Revision pass");
+  assert.equal(fusionStepLabel({ level: "standard", model: "gpt-6-luna", phase: "primary" }), "Fusion Standard");
+  assert.equal(fusionStepLabel(null), "");
 });
