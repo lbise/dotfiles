@@ -8,6 +8,8 @@ ARCHIVES_DIR="${PI_ARCHIVES_DIR:-$DEFAULT_ARCHIVES_DIR}"
 FORCE_INSTALL=false
 ARCHIVE_PATH=""
 TARGET_RUNTIME_DIR="$HOME/.local/share/pi-runtime"
+# The archive this runtime matches; the Herdr Machines probe compares it with the newest one.
+TARGET_ARCHIVE_RECORD="$TARGET_RUNTIME_DIR/archive"
 TARGET_EXTENSIONS_DIR="$HOME/.pi/agent/extensions"
 TARGET_BIN_DIR="$HOME/.local/bin"
 TARGET_RTK_BIN="$TARGET_RUNTIME_DIR/node/bin/rtk"
@@ -372,6 +374,7 @@ main() {
     if [[ "$FORCE_INSTALL" != true && -n "$archive_pi_version" && -n "$installed_pi_version" && "$archive_pi_version" == "$installed_pi_version" && "$archive_node_version" == "$installed_node_version" && "$archive_manifest_hash" == "$installed_manifest_hash" && "$archive_rtk_version" == "$installed_rtk_version" ]] \
         && archive_extensions_match_installed; then
         ensure_rtk_installed
+        basename "$ARCHIVE_PATH" > "$TARGET_ARCHIVE_RECORD"
         log "✓ pi ${installed_pi_version} with Node ${installed_node_version} is already installed (package set unchanged)"
         exit 0
     fi
@@ -380,6 +383,7 @@ main() {
     install_archive
     archive_extensions_match_installed || error "Bundled Pi extensions were not installed correctly"
     verify_installation
+    basename "$ARCHIVE_PATH" > "$TARGET_ARCHIVE_RECORD"
 
     log "✅ pi offline update completed"
 }

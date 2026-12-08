@@ -1,0 +1,23 @@
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "github-copilot": {
+      "modelOverrides": {
+        "claude-opus-5.5": { "contextWindow": 400000, "promptCache": { "short": 300 } },
+        "claude-sonnet-5.5": { "contextWindow": 400000, "promptCache": { "short": 300 } }
+      }
+    },
+    "anthropic": {
+      "modelOverrides": {
+        "claude-opus-5-5": { "contextWindow": 400000 },
+        "claude-sonnet-5-5": { "contextWindow": 400000 }
+      }
+    },
+    "azure-foundry": {
+      "modelOverrides": {
+        "claude-opus-5-5": { "contextWindow": 400000 },
+        "claude-sonnet-5-5": { "contextWindow": 400000 }
+      }
+    }
+  }
+}

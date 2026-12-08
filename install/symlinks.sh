@@ -31,6 +31,8 @@ COMMON_LINKS=(
     # Includes pi-footer.json at ~/.pi/agent/extensions/pi-footer.json.
     ".pi/agent/extensions"
     ".pi/agent/themes"
+    # 400k context windows and prompt-cache lifetimes for the Claude models.
+    ".pi/agent/models.json"
     ".agents/skills"
 )
 
