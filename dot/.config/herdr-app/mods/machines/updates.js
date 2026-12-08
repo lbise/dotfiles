@@ -75,6 +75,7 @@ export class UpdateMonitor {
       if (!shared("machines.update")) setShared("machines.update", {
         machines: '"$HOME/.scripts/dotfiles" update\n"$HOME/.scripts/pi_update.sh"',
       });
+      this.forgetUnhandled();
       const requests = shared(REQUESTS) ?? [];
       if (requests.length) setShared(REQUESTS, []);
       await Promise.all(requests.map(host => this.start(host)));
@@ -96,6 +97,18 @@ export class UpdateMonitor {
       if (every) setShared(CHECK, false);
       await Promise.all(updateHosts().filter(h => every || Date.now() - (shared(REPORTS)?.[h.host]?.at ?? 0) > 180000).map(h => this.probe(h)));
     } finally { this.busy = false; }
+  }
+  /** Drop jobs of machines no longer handled (e.g. the laptop, before it left Updates), and retire their shells
+   * once the window no longer shows them. With no machine list yet, keep everything. */
+  forgetUnhandled() {
+    const hosts = updateHosts(), jobs = updateJobs();
+    const gone = Object.keys(jobs).filter((host) => hosts.length && !hosts.some((h) => h.host === host));
+    if (!gone.length) return;
+    setShared(JOBS, Object.fromEntries(Object.entries(jobs).filter(([host]) => !gone.includes(host))));
+    const addresses = gone.map((host) => jobs[host].address).filter(Boolean);
+    if (addresses.length) setShared("machines.update-retired", [...(shared("machines.update-retired") ?? []), ...addresses]);
+    const selected = selectedUpdate();
+    if (shared(WINDOW)) openUpdates(gone.includes(selected) ? null : selected);
   }
   job(host, job) { setShared(JOBS, { ...updateJobs(), [host]: job }); }
   async start(host) {

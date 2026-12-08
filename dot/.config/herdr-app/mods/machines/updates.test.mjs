@@ -119,3 +119,21 @@ test('switching console replaces the window under one key, never closing it firs
   assert.deepEqual(overlays.map(o=>[o.key,o.layout.children[1].content.terminal]),[['machine-updates','remote/a'],['machine-updates','remote/b']]);
   assert.equal(state['machines.update-selected'],'b');
 });
+test('jobs of machines no longer handled lose their tab and their shell', async()=> {
+  const calls=[];
+  const {m,monitor,state,overlays}=await fixture(async args=>{calls.push(args);return {code:0,stdout:'{"state":"live"}'};});
+  state['machines.update-jobs']={laptop:{state:'failed',code:1,address:'wsl/t1'},board:{state:'done',code:0,address:'remote/t2'}};
+  state['machines.update-selected']='laptop'; state['machines.update-window']='w1';
+  await monitor.tick();
+  assert.deepEqual(Object.keys(state['machines.update-jobs']),['board']);
+  const tasks=[]; m.presentUpdates({spawn:fn=>tasks.push(fn())}); await Promise.all(tasks);
+  assert.equal(overlays.at(-1).layout.children[1].content.mod,'machines'); // no console of the dropped laptop
+  assert.deepEqual(calls.filter(c=>c[1]==='wsl/t1').map(c=>c[0]),['kill','rm']);
+});
+test('no machine list yet keeps every job', async()=> {
+  const {monitor,state}=await fixture(async()=>({code:0,stdout:'{"state":"live"}'}));
+  state['machines.hosts']=[];
+  state['machines.update-jobs']={board:{state:'done',code:0,address:'remote/t2'}};
+  await monitor.tick();
+  assert.deepEqual(Object.keys(state['machines.update-jobs']),['board']);
+});
