@@ -20,6 +20,10 @@ Mods must work on both. On Windows "this computer" (`machine`/`on` null) is Wind
 - If a linked file or mod must be added, check `scripts/herdr-app-link`'s glob patterns and run the script (from WSL for the Windows app) to link it. Windows symlinks require Developer Mode or an elevated WSL session.
 - A mod's external commands should use the Herdr app API (`exec`) and specify the target machine when needed. Keep machine-specific command assumptions explicit; prefer portable shell commands if the command may run on different Linux machines.
 
+## Machine updates
+
+`mods/machines/updates.js` owns the global Updates footer, background probes and the dedicated Updates window. All three Leo layouts mount the Machines mod with `props.footer`; it must stay mounted for update monitoring, even while the Machines panel is hidden. It merges tracked machines with WSL (Windows) or this computer (Linux). Machine update actions enqueue jobs here, rather than opening terminals in workspaces. Each job runs in its own `hc` terminal, records its exit code under `~/.local/state/herdr-updates/`, then retains a shell so Herdr does not close its terminal window. Results and requests live in shared `machines.update-*` keys. On completion the monitor immediately runs `probe.py` again. Update commands still come from shared `machines.update` (the Machines panel's Update scripts).
+
 ## Themes and fonts
 
 - Pick the theme in Settings > Look; `themes/*.json` are the shipped ones (see DESIGN.md › Themes). Mods take every colour from `theme()` and must not hard-code hex values or set colour overrides in `settings.json`.

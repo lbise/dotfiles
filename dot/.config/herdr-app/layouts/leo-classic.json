@@ -73,7 +73,7 @@
             "px": 69
           },
           "content": {
-            "mod": "workspace-chrome",
+            "mod": "machines",
             "props": {
               "footer": true
             }

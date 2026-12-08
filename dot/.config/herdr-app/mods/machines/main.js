@@ -14,10 +14,8 @@
 // The Add form also asks whether to install dotfiles (complete installer, sudo) and andromeda (which
 // env); the same terminal then installs what the machine lacks (dotfiles-fleet add --dotfiles
 // --andromeda GEN). Set up does that later for a listed machine (dotfiles-fleet setup).
-// A machine whose dotfiles are behind (or could not be fetched) or whose offline Pi is older than the newest archive
-// (probe.py "outdated") says so in amber, here and on its tag in the sidebar (leo-sidebar), and the tab bar's
-// Machines button gets an amber dot (leo-tabs). After Update the row says "Updating…" and the machine is probed every
-// 10s (watchUpdates) until its report is clean, so the amber goes soon after the update ends.
+// probe.py's "outdated" drives the single global Updates footer (props.footer). updates.js owns its window,
+// parallel per-machine terminal consoles and exit-code monitoring; each completion immediately refreshes its report.
 // A machine whose dotfiles predate the andromeda journal (probe.py "recording" false) says "Not recording": its
 // build.py and sanity runs go unrecorded for tickets until it is updated (its Pi sessions are read from Pi's files).
 // Release: Herdr forgets the machine (hc machine rm) and the fleet list drops it; nothing on the
@@ -35,6 +33,9 @@
 import { View, div, svg } from "gpui-kit";
 import { Input, InputState, ScrollHandle, Textarea, TextareaState, h_flex, v_flex } from "gpui-base";
 import { appHome, checking, exec, hc, home, layout, settings, nextCommand, readTextFile, run, setShared, shared, spaces, theme } from "herdr";
+import { UpdateMonitor, footerView, forgetUpdatesWindow, openUpdates, presentUpdates, requestUpdate, updatesView } from "./updates.js";
+import { props } from "herdr";
+import { iconButton, primaryButton, spinner, textButton } from "./ui.js";
 import { GENS, bare, blockers, checkouts, groups, hardware, onlyHere, refusal, sanityLine, short, target, unpushed } from "./model.js";
 
 const WORK = /[\\/]13lbise$/i.test(home());
@@ -53,8 +54,6 @@ const UPDATE_DEFAULT = {
 };
 const ADD_POLL_MS = 5000;
 const ADD_WAIT_MS = 10 * 60 * 1000;
-const UPDATE_POLL_MS = 10 * 1000; // a machine being updated is probed this often...
-const UPDATE_WAIT_MS = 20 * 60 * 1000; // ...until its report is clean, or this long
 const TIMEOUT_MS = 60000;
 const HELP = ["j/k move", "J/K reorder", "enter open", "i details", "d update", "D update everywhere", "f andromeda folder", "a andromeda", "s switch env", "t TO4/TO5",
   "e nickname", "u set up", "n add", "w sanity report", "r refresh", "m maximize", "q close"];
@@ -65,12 +64,19 @@ const setupFlags = (dotfiles, env) => [dotfiles && "--dotfiles", env && `--andro
 
 export default class Machines extends View {
   init(_props, cx) {
+    if (props()?.footer) {
+      this.monitor = new UpdateMonitor();
+      if (!checking()) forgetUpdatesWindow();
+      const tick = cx => cx.spawn(async cx => { try { await this.monitor.tick(); } catch { /* retry */ } cx.notify(); });
+      if (!checking()) { tick(cx); cx.timer.every(2000, tick); cx.timer.every(200, cx => presentUpdates(cx)); }
+      return;
+    }
+    if (props()?.updates || props()?.updatesEmpty) return;
     this.probing = new Set(); // hosts this copy is probing
     this.folder = {}; // host -> the name of the andromeda folder its actions act on (default: the first)
     this.herdr = new Map(); // host -> { name, state } from hc machine ls
     this.fleet = undefined; // where dotfiles-fleet runs: WSL's machine name (Windows), null (here, Linux)
     this.adding = {}; // host -> when its dotfiles-fleet add started
-    this.updating = {}; // host -> when its update started (watchUpdates)
     this.errors = {}; // host -> what the last add or release said
     this.details = new Set(); // hosts whose details are open
     this.confirm = ""; // the action waiting for its second press
@@ -120,20 +126,7 @@ export default class Machines extends View {
     cx.timer.every(CHECK_MS, (cx) => this.refresh(cx));
     cx.timer.every(ADD_POLL_MS, (cx) => {
       if (Object.keys(this.adding).length) this.refresh(cx, { adds: true });
-      this.watchUpdates(cx);
     });
-  }
-
-  /** Probes each machine being updated every UPDATE_POLL_MS until its report is up to date, so its amber goes
-   *  soon after the update ends. The update's own terminal can't tell: Herdr leaves a shell there. */
-  watchUpdates(cx) {
-    for (const [host, at] of Object.entries(this.updating)) {
-      const p = this.probed(host);
-      if ((p && p.at > at && !p.error && !p.report?.outdated?.length) || Date.now() - at > UPDATE_WAIT_MS) {
-        delete this.updating[host];
-        cx.notify();
-      } else if (Date.now() - (p?.at || 0) >= UPDATE_POLL_MS) this.probe(host, cx, true);
-    }
   }
 
   save() {
@@ -444,7 +437,7 @@ export default class Machines extends View {
       { key: "open", icon: "terminal", tip: "Open its space", enabled: true, run: () => this.open(host) },
       { key: "update", icon: "home", enabled: !!script, attention: stale.length > 0,
         tip: !script ? "No update script (Update scripts)" : stale.length ? `Update (${stale.join(" · ")})` : "Update",
-        run: () => { this.terminal(m.name, "update", script); this.updating[host] = Date.now(); } },
+        run: () => { requestUpdate([host]); openUpdates(host); } },
     ];
     const gen = this.entry(host)?.gen?.toLowerCase();
     const flags = setupFlags(!d, !a && gen);
@@ -517,6 +510,8 @@ export default class Machines extends View {
   }
 
   render(cx) {
+    if (props()?.footer) return footerView();
+    if (props()?.updates || props()?.updatesEmpty) return updatesView(props()?.updatesEmpty);
     const t = theme();
     if (!WORK) return div().size_full().p(18).text_color(t.muted).child("Machines is for the work machines.");
     const hosts = this.hosts();
@@ -578,7 +573,7 @@ export default class Machines extends View {
       .child(field("Machines", "Runs when you update a machine, and before work on a ticket starts there.", this.scripts.machines))
       .child(field("Local machine", "Runs when you press Run locally.", this.scripts.local))
       .child(h_flex().gap(6).justify_end()
-        .child(textButton(t, "scripts-local", "Run locally", () => this.terminal(this.fleet, "local update", local),
+        .child(textButton(t, "scripts-local", "Open Updates", () => openUpdates(),
           { icon: "terminal", enabled: !!local && this.fleet !== undefined }))
         .child(primaryButton(t, "scripts-done", "Done", (cx) => { this.closeScripts(); cx.notify(); })));
   }
@@ -648,8 +643,7 @@ export default class Machines extends View {
       const mine = running.some((r) => r.mine);
       news = h_flex().gap(5).items_center().min_w(0).child(spinner(t))
         .child(div().truncate().text_color(t.muted).child(mine ? (folders.some((f) => f.sanity?.state === "running") ? "Sanity running" : "Running") : `${running[0].user} is testing`));
-    } else if (this.updating[host] && report?.outdated?.length) news = h_flex().gap(5).items_center().child(spinner(t)).child(muted("Updating…"));
-    else if (ok && report.outdated?.length) news = div().text_color(t.ansi3).truncate().child(report.outdated.join(" · "));
+    } else if (ok && report.outdated?.length) news = div().text_color(t.ansi3).truncate().child(report.outdated.join(" · "));
     else if (a && gen && a.env && gen.toLowerCase() !== a.env) news = div().text_color(t.foreground).child(`${where}on ${a.env}`);
     // Its dotfiles predate the journal: its build.py and sanity runs are not recorded for their tickets.
     else if (report?.recording === false) news = div().id(`deaf-${host}`).text_color(t.foreground).truncate()
@@ -772,40 +766,6 @@ export default class Machines extends View {
 
     return v_flex().pl(29).pr(12).pb(12).pt(2).gap(8).children(out);
   }
-}
-
-function spinner(t) {
-  return svg(`${ICONS}/spinner.svg`).size(12).flex_none().text_color(t.muted).spin(900);
-}
-
-/** A 26px icon-only button: muted at rest, chalk on hover; `attention` puts a chalk dot on it. */
-function iconButton(t, id, icon, tip, onClick, { enabled = true, attention = false, warn = false, on = false } = {}) {
-  return h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7).relative()
-    .border(1).border_color(warn ? t.ansi1 : CLEAR)
-    .bg(on ? t.surface : CLEAR)
-    .text_color(!enabled ? t.dim : warn ? t.ansi1 : attention || on ? t.foreground : t.muted)
-    .tooltip(tip).accessibility_label(tip)
-    .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.raised).text_color(warn ? t.ansi1 : t.foreground))
-      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); }))
-    .child(svg(`${ICONS}/${icon}.svg`).size(15))
-    .when(attention && enabled, (el) => el.child(div().absolute().top(3).right(3).size(5).rounded(3).bg(t.foreground)));
-}
-
-function textButton(t, id, label, onClick, { icon = null, warn = false, enabled = true } = {}) {
-  return h_flex().id(id).h(26).px(8).gap(5).flex_none().items_center().rounded(7).text_size(12)
-    .border(1).border_color(warn ? t.ansi1 : CLEAR)
-    .text_color(!enabled ? t.dim : warn ? t.ansi1 : t.muted)
-    .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.raised).text_color(warn ? t.ansi1 : t.foreground))
-      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); }))
-    .when(!!icon, (el) => el.child(svg(`${ICONS}/${icon}.svg`).size(13)))
-    .child(label);
-}
-
-function primaryButton(t, id, label, onClick, enabled = true) {
-  return h_flex().id(id).h(28).px(12).flex_none().items_center().rounded(8).text_size(13).font_weight(500)
-    .bg(enabled ? t.accent : t.raised).text_color(enabled ? t.accent_foreground : t.dim)
-    .when(enabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.86)).on_click((_e, cx) => onClick(cx)))
-    .child(label);
 }
 
 function chip(t, id, label, onClick) {

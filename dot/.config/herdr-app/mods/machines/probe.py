@@ -29,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -243,7 +244,19 @@ def pi():
     the local time it started, and the manifest's CREATED_AT is that same moment in UTC."""
     manifest = read(PI_RUNTIME / "manifest.env")
     if not manifest:
-        return None
+        # Online/managed Pi, including WSL and a native Linux laptop.
+        version = read(HOME / ".pi/agent/install/current-version").strip()
+        if not version:
+            return None
+        latest = None
+        try:
+            with urllib.request.urlopen("https://pi.dev/api/latest-version", timeout=5) as response:
+                latest = json.load(response).get("version")
+        except (OSError, ValueError):
+            pass
+        def number(v):
+            return tuple(int(x) for x in re.findall(r"\d+", v or "")[:3])
+        return {"version": version, "latest": latest, "behind": bool(latest and number(latest) > number(version))}
     version = re.search(r"^PI_VERSION='?([^'\n]*)", manifest, re.M)
     latest = newest_archive()
     recorded = read(PI_RUNTIME / "archive").strip()
@@ -403,4 +416,5 @@ def main():
     print(text(report) if "--text" in sys.argv else json.dumps(report))
 
 
-main()
+if __name__ == "__main__":
+    main()

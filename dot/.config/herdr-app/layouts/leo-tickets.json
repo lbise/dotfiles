@@ -79,9 +79,9 @@
             "px": 44
           },
           "content": {
-            "mod": "leo-sidebar",
+            "mod": "machines",
             "props": {
-              "view": "footer"
+              "footer": true
             }
           }
         }

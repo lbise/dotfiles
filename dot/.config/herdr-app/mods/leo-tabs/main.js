@@ -33,13 +33,6 @@ async function recordTheme(name) {
 /** The Redmine ticket the active space is named after ("#31511 subject": the Tickets mod names them so), or undefined. */
 const spaceTicket = () => /^#(\d+)(?:\s|$)/.exec(spaces().find((s) => s.active)?.name ?? "")?.[1];
 
-/** "2 machines out of date" from the Machines mod's probes (probe.py "outdated"); "" when none is. */
-function outdatedMachines() {
-  const reports = shared("machines.reports") ?? {};
-  const n = (shared("machines.hosts") ?? []).filter(h => !reports[h.host]?.error && reports[h.host]?.report?.outdated?.length).length;
-  return n ? `${n} machine${n > 1 ? "s" : ""} out of date` : "";
-}
-
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -297,7 +290,7 @@ export default class Tabs extends View {
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Diff", "mods/changes/changes.svg")))
       .child(panelButton("usage", "Usage", "mods/usage/usage.svg"))
       .child(panelButton("tickets", "Tickets", "mods/tickets/tickets.svg"))
-      .when(WORK, el => el.child(panelButton("machines", "Machines", "mods/machines/machines.svg", outdatedMachines())))
+      .when(WORK, el => el.child(panelButton("machines", "Machines", "mods/machines/machines.svg")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

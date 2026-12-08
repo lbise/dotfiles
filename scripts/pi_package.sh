@@ -1044,8 +1044,14 @@ publish_archive() {
     # This also avoids relying on cross-filesystem mv behavior for cleanup.
     if [[ "$source_archive" != "$published_archive" ]]; then
         log "Publishing archive to $POOL_DIR"
-        cp -f -- "$source_archive" "$published_archive"
-        cmp -s -- "$source_archive" "$published_archive" || error "Published archive verification failed: $published_archive"
+        local publishing
+        publishing="$(mktemp "$POOL_DIR/.pi-publishing.XXXXXX")"
+        if ! cp -- "$source_archive" "$publishing" || ! cmp -s -- "$source_archive" "$publishing"; then
+            rm -f -- "$publishing"
+            error "Published archive verification failed: $published_archive"
+        fi
+        # Readers only see complete archives; rename stays on the share's filesystem.
+        mv -f -- "$publishing" "$published_archive"
         rm -f -- "$source_archive"
         [[ ! -e "$source_archive" ]] || error "Could not remove local archive after publishing: $source_archive"
     fi

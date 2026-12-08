@@ -11,7 +11,7 @@
     "github-copilot/claude-opus-5.5",
     "github-copilot/gpt-6-luna",
     "github-copilot/gpt-6.1-sol",
-    "github-copilot/fusion-high",
+    "github-copilot/fusion-high"
   ],
   "delegate": {
     "agents": {
