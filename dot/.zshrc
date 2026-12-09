@@ -16,9 +16,17 @@ plugins=(
     vi-mode
 )
 
+# Herdr panes follow the agent forwarded by the latest client connection.
+# Source before the ssh-agent plugin: herdr-core panes have no SSH_CONNECTION
+# and inherit the session agent (e.g. gpg-agent on leo-srv), which lacks the key.
+if [[ -f "$HOME/.config/shell/herdr-display.sh" ]]; then
+    source "$HOME/.config/shell/herdr-display.sh"
+fi
+
 # ssh-agent must only be running on the local machine
-# When connected through SSH public key is forwarded
-if [[ -z "$SSH_CONNECTION" ]]; then
+# When connected through SSH (or in a Herdr pane using the forwarded agent link)
+# the client's agent is used
+if [[ -z "$SSH_CONNECTION" && "$SSH_AUTH_SOCK" != */socklink-$UID/herdr ]]; then
     plugins+=(ssh-agent)
     # Setup ssh-agent for work
     if [ "$USER" = "13lbise" ]; then
@@ -79,9 +87,6 @@ source $HOME/.aliases
 
 if [[ -f "$HOME/.config/shell/ssh-auth-sock.sh" ]]; then
     source "$HOME/.config/shell/ssh-auth-sock.sh"
-fi
-if [[ -f "$HOME/.config/shell/herdr-display.sh" ]]; then
-    source "$HOME/.config/shell/herdr-display.sh"
 fi
 # --------------------------------------------------------------------------------
 
