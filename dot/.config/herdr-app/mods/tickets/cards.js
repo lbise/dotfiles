@@ -51,7 +51,9 @@ export class CardsView {
     cx.spawn(async (cx) => {
       const reports = /** @type {Record<string, any>} */ (shared(REPORTS) || {});
       const due = [...this.tickets.hosts().values()]
-        .filter(({ host, name }) => name && !this.probing.has(host) && Date.now() - (reports[host]?.at || 0) >= POLL_MS);
+        // A report of another machine with that host (the laptop's WSL machine switched) is stale too.
+        .filter(({ host, name }) => name && !this.probing.has(host)
+          && (Date.now() - (reports[host]?.at || 0) >= POLL_MS || (reports[host]?.on && reports[host].on !== name)));
       if (!due.length) return;
       // Read again each round: a reload keeps this view, and probe.py may have changed.
       this.script = (await readTextFile(`${appHome()}/mods/machines/probe.py`).catch(() => "")) || this.script;
@@ -74,10 +76,10 @@ export class CardsView {
       try {
         const r = await exec("python3", ["-c", this.script], { on: name, timeout: TIMEOUT_MS });
         if (r.code !== 0) throw new Error((r.stderr || `exit ${r.code}`).trim().split("\n").pop());
-        found = { at: Date.now(), report: JSON.parse(r.stdout) };
+        found = { at: Date.now(), on: name, report: JSON.parse(r.stdout) };
       } catch (error) {
         // The last report stays, as Machines keeps it.
-        found = { at: Date.now(), error: String(error.message || error).split("\n")[0], report: /** @type {any} */ (shared(REPORTS) || {})[host]?.report };
+        found = { at: Date.now(), on: name, error: String(error.message || error).split("\n")[0], report: /** @type {any} */ (shared(REPORTS) || {})[host]?.report };
       }
       this.probing.delete(host);
       setShared(REPORTS, { .../** @type {object} */ (shared(REPORTS) || {}), [host]: found });

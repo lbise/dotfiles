@@ -27,6 +27,8 @@
 // Update runs the "Machines" bash script of the Update scripts settings (header's sliders button), shared
 // "machines.update" { machines, local } so Tickets' Start work runs it too; the "Local machine" script runs from there
 // on the local machine (WSL on Windows), e.g. Pi's offline package that the machines' pi_update.sh installs.
+// The same settings pick the local machine on Windows (shared "machines.local", a Herdr WSL machine's name; unset: the
+// first): dotfiles-fleet runs there, and Tickets treats it as the laptop (Start work, probes).
 // A side panel (layouts/leo.json's `machines` block), opened from the Machines button in the tab bar
 // or leo-tabs.machines, maximized with leo-tabs.max (mods/leo-tabs). Keyboard: see HELP.
 
@@ -36,7 +38,7 @@ import { appHome, checking, exec, hc, home, layout, settings, nextCommand, readT
 import { UpdateMonitor, footerView, forgetUpdatesWindow, openUpdates, presentUpdates, requestUpdate, updatesView } from "./updates.js";
 import { props } from "herdr";
 import { iconButton, primaryButton, spinner, textButton } from "./ui.js";
-import { GENS, bare, blockers, checkouts, groups, hardware, onlyHere, refusal, sanityLine, short, target, unpushed } from "./model.js";
+import { GENS, bare, blockers, checkouts, groups, hardware, localOf, onlyHere, refusal, sanityLine, short, target, unpushed, wslMachines } from "./model.js";
 
 const WORK = /[\\/]13lbise$/i.test(home());
 const WINDOWS = appHome().includes("\\");
@@ -48,6 +50,7 @@ const CHECK_MS = 60 * 1000; // how often reports are checked for that
 const REPORTS = "machines.reports";
 const HOSTS = "machines.hosts";
 const UPDATE = "machines.update";
+const LOCAL = "machines.local";
 const UPDATE_DEFAULT = {
   machines: `"$HOME/.scripts/dotfiles" update\n"$HOME/.scripts/pi_update.sh"`,
   local: `pi update --all && "$HOME/.scripts/pi_package.sh"`,
@@ -75,7 +78,8 @@ export default class Machines extends View {
     this.probing = new Set(); // hosts this copy is probing
     this.folder = {}; // host -> the name of the andromeda folder its actions act on (default: the first)
     this.herdr = new Map(); // host -> { name, state } from hc machine ls
-    this.fleet = undefined; // where dotfiles-fleet runs: WSL's machine name (Windows), null (here, Linux)
+    this.fleet = undefined; // where dotfiles-fleet runs: the local WSL machine's name (Windows), null (here, Linux)
+    this.wsl = []; // Herdr's WSL machines (Windows), the local machine's choices
     this.adding = {}; // host -> when its dotfiles-fleet add started
     this.errors = {}; // host -> what the last add or release said
     this.details = new Set(); // hosts whose details are open
@@ -150,7 +154,8 @@ export default class Machines extends View {
       if (r.code === 0) {
         const all = JSON.parse(r.stdout).machines.filter((m) => !m.temporary && m.host);
         this.herdr = new Map(all.map((m) => [m.host.toLowerCase(), { name: m.name, state: m.state }]));
-        this.fleet = WINDOWS ? all.find((m) => /^wsl(\.exe)?\b/i.test(m.target || ""))?.name : null;
+        this.wsl = WINDOWS ? wslMachines(all).map((m) => m.name) : [];
+        this.fleet = WINDOWS ? localOf(all, shared(LOCAL)) : null;
         if (this.list === null) this.migrate();
         else this.publish();
       }
@@ -529,7 +534,7 @@ export default class Machines extends View {
       .child(iconButton(t, "update-all", "home", everyUpdate.length
         ? `Update ${everyUpdate.length} machine${everyUpdate.length > 1 ? "s" : ""} (D)` : "No machine can update now",
         () => everyUpdate.forEach((i) => i.run()), { enabled: everyUpdate.length > 0, attention: everyUpdate.some((i) => i.attention) }))
-      .child(iconButton(t, "scripts", "sliders", "Update scripts", (cx) => { this.scripting ? this.closeScripts() : this.openScripts(); cx.notify(); },
+      .child(iconButton(t, "scripts", "sliders", "Settings", (cx) => { this.scripting ? this.closeScripts() : this.openScripts(); cx.notify(); },
         { on: this.scripting }))
       .child(iconButton(t, "refresh", "refresh", "Check every machine again (r)", (cx) => this.refresh(cx, { force: true })))
       .child(maxButton(t));
@@ -569,9 +574,16 @@ export default class Machines extends View {
         .child(Textarea.new(state).w_full().text_size(12)));
     const local = this.scripts.local.value().trim();
     return v_flex().gap(10).p(12).rounded(10).border(1).border_color(t.input)
-      .child(div().font_semibold().child("Update scripts"))
+      .child(div().font_semibold().child("Settings"))
+      .when(WINDOWS, (el) => el.child(v_flex().gap(4).text_size(12)
+        .child(div().text_color(t.foreground).child("Local machine"))
+        .child(div().text_color(t.dim).whitespace_normal()
+          .child("The WSL machine that is this laptop: Tickets' Start work and its probes, and dotfiles-fleet, run there."))
+        .child(this.wsl.length
+          ? h_flex().child(segmented(t, "local", this.wsl, this.fleet, (name, cx) => { setShared(LOCAL, name); this.fleet = name; cx.notify(); }))
+          : div().text_color(t.ansi1).child("No WSL machine in Herdr"))))
       .child(field("Machines", "Runs when you update a machine, and before work on a ticket starts there.", this.scripts.machines))
-      .child(field("Local machine", "Runs when you press Run locally.", this.scripts.local))
+      .child(field("Local machine script", "Runs when you press Run locally.", this.scripts.local))
       .child(h_flex().gap(6).justify_end()
         .child(textButton(t, "scripts-local", "Open Updates", () => openUpdates(),
           { icon: "terminal", enabled: !!local && this.fleet !== undefined }))

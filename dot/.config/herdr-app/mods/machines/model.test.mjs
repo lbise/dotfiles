@@ -1,6 +1,16 @@
 // node mods/machines/model.test.mjs
 import assert from "node:assert/strict";
-import { ago, bare, blockers, checkouts, family, groups, hardware, onlyHere, refusal, sanityLine, short, target, unpushed } from "./model.js";
+import { ago, bare, blockers, checkouts, family, groups, hardware, localOf, onlyHere, refusal, sanityLine, short, target, unpushed } from "./model.js";
+
+{
+  const ls = [{ host: "h", name: "2-uboard", target: "uboard" }, { host: "l", name: "99-wsl-22-04", target: "wsl.exe -d Ubuntu-22.04" },
+    { host: "l", name: "1-wsl", target: "wsl.exe -d Ubuntu-24.04" }, { host: "l", name: "tmp", target: "wsl", temporary: true }];
+  assert.equal(localOf(ls), "99-wsl-22-04");
+  assert.equal(localOf(ls, "1-wsl"), "1-wsl");
+  assert.equal(localOf(ls, "2-uboard"), "99-wsl-22-04");
+  assert.equal(localOf(ls, "tmp"), "99-wsl-22-04");
+  assert.equal(localOf([]), undefined);
+}
 
 assert.equal(short("ch03wxuboard310"), "uboard310");
 assert.equal(family("ch03wxuboard310"), "UBOARD3");

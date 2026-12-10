@@ -10,7 +10,7 @@
 // andromeda clone, when a machine has several), their Pi sessions (a click reopens one by its file in a tab on its machine; one Pi never saved, with no message, is left out),
 // their tests (journal runs, sanity, buildbot) and PRs (gitea.py on the source's machine, read once per ticket
 // until Refresh). Words (spec's ## Words): ticket, machine, space, clone; never "folder". The machines: the
-// laptop (Herdr's WSL machine, from `hc machine ls`) first, then Machines' shared list. Start work there ("Resume
+// laptop (the Herdr WSL machine Machines' settings pick, shared "machines.local"; from `hc machine ls`) first, then Machines' shared list. Start work there ("Resume
 // work" once the ticket has history; spec's ## Lifecycle, work.js plan()) picks a machine, each row saying its state
 // (work.js pick(): the clone is chosen for you, a new `~/andromeda-<n>` when none is unclaimed and safe), env, branch and how Pi
 // starts (resume, fork or a fresh session), then makes the ticket's own space "#id subject" there running pull,
@@ -61,6 +61,7 @@ const [RESOLVED, CLOSED] = ["Resolved", "Closed"]; // Redmine's statuses Close r
 const IN_PROGRESS = "In Progress"; // the status Start work sets
 const DOWNLOADS = "~/Downloads"; // where Save puts an attachment, on the source's machine
 const [WORK, REPORTS, HOSTS] = ["tickets.work", "machines.reports", "machines.hosts"]; // as cards.js
+const LOCAL = "machines.local"; // the local machine's Herdr name, picked in Machines' settings
 const updateScript = () => String(/** @type {any} */ (shared("machines.update"))?.machines || "").trim(); // Machines' settings
 const LATEST = 5; // a Work list shows this many until "Show all"
 // Trackers keep a single line break; markdown would join the lines. Two spaces keep it.
@@ -132,7 +133,7 @@ export default class Tickets extends View {
     this.buildsOpen = false; // its build.py runs unfolded (the regression suites show first)
     this.tails = new Set(); // the test runs whose output tail is shown
     this.start = null; // Start work's form while open: { host, root, clone, path, state, env, pi } (pick(); root null: a new clone)
-    this.laptop = null; // Herdr's WSL machine as a "machines.hosts" entry (laptopOf()), once hc machine ls answered
+    this.machines = null; // hc machine ls's machines, once it answered: the laptop is picked from them (laptopOf())
     this.branch = InputState.new({ placeholder: "Branch" });
     this.branch.on("change", (_e, cx) => cx.notify());
     this.attaching = false;
@@ -182,7 +183,7 @@ export default class Tickets extends View {
         try {
           const r = await hc(["machine", "ls", "--json"]);
           if (r.code === 0) {
-            this.laptop = laptopOf(JSON.parse(r.stdout).machines);
+            this.machines = JSON.parse(r.stdout).machines;
             cx.notify();
             return;
           }
@@ -482,7 +483,7 @@ export default class Tickets extends View {
 
   /** The ticket machines by host: the laptop first, then Machines' list (shared "machines.hosts"). cards.js too. */
   hosts() {
-    const l = this.laptop, list = /** @type {any[]} */ (shared(HOSTS) || []).filter((h) => h.host !== l?.host);
+    const l = laptopOf(this.machines, shared(LOCAL)), list = /** @type {any[]} */ (shared(HOSTS) || []).filter((h) => h.host !== l?.host);
     return new Map([...(l ? [l] : []), ...list].map((h) => [h.host, h]));
   }
 

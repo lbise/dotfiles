@@ -170,10 +170,12 @@ export function listed(state, list, reports) {
   return s;
 }
 
-/** The laptop: Herdr's WSL machine among `hc machine ls --json`'s machines (as the Machines mod finds it), as a
- *  "machines.hosts" entry { host, name, nick, gen, laptop: true }; null when there is none. */
-export function laptopOf(machines) {
-  const m = (machines || []).find((m) => !m.temporary && m.host && /^wsl(\.exe)?\b/i.test(m.target || ""));
+/** The laptop: among `hc machine ls --json`'s WSL machines, the one named `chosen` (Machines' settings, shared
+ *  "machines.local"), else the first (as the Machines mod finds it), as a "machines.hosts" entry { host, name, nick,
+ *  gen, laptop: true }; null when there is none. */
+export function laptopOf(machines, chosen = null) {
+  const wsl = (machines || []).filter((m) => !m.temporary && m.host && /^wsl(\.exe)?\b/i.test(m.target || ""));
+  const m = wsl.find((m) => m.name === chosen) || wsl[0];
   return m ? { host: m.host.toLowerCase(), name: m.name, nick: null, gen: null, laptop: true } : null;
 }
 

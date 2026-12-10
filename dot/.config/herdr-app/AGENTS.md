@@ -2,7 +2,7 @@
 
 This directory is the dotfiles source for the **Herdr desktop app** configuration. The app runs natively on Windows (work machine, with WSL) and on Arch Linux (home desktop). `scripts/herdr-app-link` links the tracked files here into the app's config: `%USERPROFILE%\.config\herdr-app` when run from WSL, `~/.config/herdr-app` on native Linux (where `install/symlinks.sh` runs it).
 
-Mods must work on both. On Windows "this computer" (`machine`/`on` null) is Windows and Pi runs only on other machines (WSL is one); on Linux this computer runs Pi too. `appHome()` containing a backslash is how mods tell the two apart.
+Mods must work on both. On Windows "this computer" (`machine`/`on` null) is Windows and Pi runs only on other machines (WSL is one); on Linux this computer runs Pi too. `appHome()` containing a backslash is how mods tell the two apart. On Windows, which Herdr WSL machine is "local" (the laptop for Tickets, where dotfiles-fleet runs) is a setting: Machines panel › Settings › Local machine (shared `machines.local`; unset: the first WSL machine in Herdr). Never pick it by distro name in code.
 
 ## Windows setup
 

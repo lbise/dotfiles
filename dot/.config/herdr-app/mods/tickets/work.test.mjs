@@ -179,6 +179,11 @@ test("machines: the laptop from hc machine ls, labels", () => {
   const laptop = laptopOf(ls);
   assert.deepEqual(laptop, { host: "ch03cwa69s5tb4", name: "1-wsl", nick: null, gen: null, laptop: true });
   assert.equal(laptopOf(ls.slice(0, 1)), null);
+  const two = [{ host: "ch03cwa69s5tb4", name: "99-wsl-22-04", target: "wsl.exe -d Ubuntu-22.04 -e sh -c" }, ...ls];
+  assert.equal(laptopOf(two).name, "99-wsl-22-04"); // none chosen: the first
+  assert.equal(laptopOf(two, "1-wsl").name, "1-wsl");
+  assert.equal(laptopOf(two, "gone").name, "99-wsl-22-04");
+  assert.equal(laptopOf(two, "3-uboard301").name, "99-wsl-22-04"); // not a WSL machine
   assert.equal(laptopOf([{ ...ls[1], temporary: true }]), null);
   const hosts = new Map([[laptop.host, laptop], ["ch03wxuboard301", { host: "ch03wxuboard301", nick: "Nestor" }]]);
   const reports = { ch03wxuboard301: report(1, [folder("/h/andromeda", "x"), folder("/h/andromeda-2", "x")]), ch03cwa69s5tb4: report(1, [folder("/h/andromeda", "x")]) };

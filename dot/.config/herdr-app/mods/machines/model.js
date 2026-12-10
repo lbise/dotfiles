@@ -6,6 +6,13 @@ const BASE = /^(master|main|to\d+\/master|rel\/.+)$/;
 /** "ch03wxuboard310" → "uboard310". */
 export const short = (host) => host.replace(/^ch03wx/, "");
 
+/** The WSL machines among `hc machine ls --json`'s (Windows' local machines, where Pi and dotfiles-fleet run). */
+export const wslMachines = (machines) => (machines || []).filter((m) => !m.temporary && m.host && /^wsl(\.exe)?\b/i.test(m.target || ""));
+
+/** The local machine's Herdr name: the WSL machine named `chosen` (shared "machines.local"), else the first; undefined:
+ *  none. Tickets' laptopOf() (work.js) picks the same. */
+export const localOf = (machines, chosen = null) => { const wsl = wslMachines(machines); return (wsl.find((m) => m.name === chosen) || wsl[0])?.name; };
+
 /** The ASIC generations a setup can be built on; a machine's andromeda env is the same name in lower case. */
 export const GENS = ["TO4", "TO5"];
 
