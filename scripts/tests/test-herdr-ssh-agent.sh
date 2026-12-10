@@ -13,9 +13,25 @@ trap cleanup EXIT
 
 remote_home="$TMP_DIR/home"
 fake_ssh="$TMP_DIR/ssh"
+fake_bin="$TMP_DIR/bin"
 agent_sock="$TMP_DIR/agent.sock"
 socklink_dir="$TMP_DIR/socklink"
-mkdir -p "$remote_home/.local/bin" "$remote_home/.scripts" "$socklink_dir"
+real_ssh_add=$(command -v ssh-add)
+mkdir -p "$remote_home/.local/bin" "$remote_home/.scripts" "$socklink_dir" "$fake_bin"
+cat > "$fake_bin/ssh-add" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${TEST_HUNG_AGENT_SOCK:-}" && $(readlink -f "$SSH_AUTH_SOCK") == "$TEST_HUNG_AGENT_SOCK" ]]; then
+    exec sleep 10
+fi
+exec "$TEST_REAL_SSH_ADD" "$@"
+EOF
+chmod +x "$fake_bin/ssh-add"
+cat > "$fake_bin/pgrep" <<'EOF'
+#!/usr/bin/env bash
+[[ -z "${TEST_HERDR_CORE_PID:-}" ]] && exit 1
+printf '%s\n' "$TEST_HERDR_CORE_PID"
+EOF
+chmod +x "$fake_bin/pgrep"
 ln -s "$ROOT/scripts/herdr-socklink.sh" "$remote_home/.scripts/herdr-socklink.sh"
 
 agent_pid=$(ssh-agent -a "$agent_sock" -s | awk -F '[=;]' '/SSH_AGENT_PID/ { print $2 }')
@@ -73,15 +89,17 @@ environment_file="$remote_home/.config/herdr/client-environment.sh"
     [[ ! -v XAUTHORITY ]]
 )
 
-# ~/.ssh/rc must not steal a live link, but must repair a dead one, preferring
-# the agent of the Herdr GUI connection (herdr-core connect) over its own.
+# ~/.ssh/rc must keep responsive links, and repair dead or unresponsive ones,
+# preferring the agent of the Herdr GUI connection over its own.
 other_sock="$TMP_DIR/other-agent.sock"
 other_pid=$(ssh-agent -a "$other_sock" -s | awk -F '[=;]' '/SSH_AGENT_PID/ { print $2 }')
 gui_sock="$TMP_DIR/gui-agent.sock"
 gui_agent_pid=$(ssh-agent -a "$gui_sock" -s | awk -F '[=;]' '/SSH_AGENT_PID/ { print $2 }')
 run_rc() {
     HOME="$remote_home" SOCKLINK_DIR="$socklink_dir" SSH_AUTH_SOCK="$other_sock" \
-        sh "$ROOT/dot/.ssh/rc"
+        PATH="$fake_bin:$PATH" TEST_REAL_SSH_ADD="$real_ssh_add" \
+        TEST_HUNG_AGENT_SOCK="${TEST_HUNG_AGENT_SOCK:-}" \
+        TEST_HERDR_CORE_PID="${TEST_HERDR_CORE_PID:-}" sh "$ROOT/dot/.ssh/rc"
 }
 run_rc
 [[ $(readlink "$socklink_dir/herdr") == "$agent_sock" ]]
@@ -95,6 +113,9 @@ SSH_AUTH_SOCK="$gui_sock" "$TMP_DIR/herdr-core" -c 'sleep 30; :' connect &
 gui_pid=$!
 sleep 0.2
 ln -sfn "$TMP_DIR/stale-agent.sock" "$socklink_dir/herdr"
-run_rc
+TEST_HERDR_CORE_PID="$gui_pid" run_rc
+[[ $(readlink "$socklink_dir/herdr") == "$gui_sock" ]]
+ln -sfn "$other_sock" "$socklink_dir/herdr"
+TEST_HERDR_CORE_PID="$gui_pid" TEST_HUNG_AGENT_SOCK="$other_sock" run_rc
 [[ $(readlink "$socklink_dir/herdr") == "$gui_sock" ]]
 kill "$gui_pid" "$gui_agent_pid" "$other_pid"

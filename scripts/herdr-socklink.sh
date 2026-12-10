@@ -82,21 +82,34 @@ set_current_socket() {
     write_client_environment
 }
 
-# Repair a dead link without stealing a live one. Prefer the agent forwarded by
-# the Herdr GUI connection (herdr-core connect), which outlives short logins.
+agent_responds() {
+    local status
+
+    if SSH_AUTH_SOCK="$1" timeout 2s ssh-add -l >/dev/null 2>&1; then
+        return 0
+    else
+        status=$?
+    fi
+    [[ $status == 1 ]] # ssh-add returns 1 when the agent responds but has no identities.
+}
+
+# Repair an unresponsive link without replacing a working one. Prefer the
+# newest responsive agent forwarded by a Herdr GUI connection.
 refresh() {
     local pid sock
 
-    [[ -S "$HERDR_LINK" ]] && return 0
+    if [[ -S "$HERDR_LINK" ]] && agent_responds "$HERDR_LINK"; then
+        return 0
+    fi
     for pid in $(pgrep -u "$(id -u)" -x herdr-core | sort -rn); do
         tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qx connect || continue
         sock=$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | sed -n 's/^SSH_AUTH_SOCK=//p')
-        if [[ -S "$sock" && -O "$sock" ]]; then
+        if [[ -S "$sock" && -O "$sock" ]] && agent_responds "$sock"; then
             set_current_target "$sock"
             return 0
         fi
     done
-    if [[ -S "${SSH_AUTH_SOCK:-}" && -O "$SSH_AUTH_SOCK" ]]; then
+    if [[ -S "${SSH_AUTH_SOCK:-}" && -O "${SSH_AUTH_SOCK:-}" ]] && agent_responds "$SSH_AUTH_SOCK"; then
         set_current_socket
     fi
 }
