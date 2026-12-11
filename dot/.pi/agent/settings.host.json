@@ -53,5 +53,6 @@
     "compactionCosts": true,
     "reasoningDrops": true
   },
-  "deviceId": "bd390918-cffa-4798-8487-3f7bc34adae3"
+  "deviceId": "bd390918-cffa-4798-8487-3f7bc34adae3",
+  "radiusIntroShown": true
 }
