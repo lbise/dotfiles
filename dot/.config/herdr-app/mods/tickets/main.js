@@ -487,13 +487,23 @@ export default class Tickets extends View {
     return new Map([...(l ? [l] : []), ...list].map((h) => [h.host, h]));
   }
 
+  /** Shared `key` read once per render: shared() copies the value on every call, and the work state and machine
+   *  reports are ~300 KB each; a render reading them per machine and per row ran past the app's render budget (~50 ms,
+   *  then "This view could not be re-rendered: interrupted"). Writes read shared() itself. */
+  read(key) {
+    const cache = (this.reads ||= new Map());
+    if (!cache.has(key)) cache.set(key, shared(key));
+    return cache.get(key);
+  }
+
   /** Ticket `id`'s work (work.js model()), worked out once per render: each model() walks every ticket's history. */
   workOf(id) {
-    return (this.memo ||= model(shared(WORK), shared(REPORTS)))[id];
+    return (this.memo ||= model(this.read(WORK), this.read(REPORTS)))[id];
   }
 
   saveWork(state) {
     this.memo = null;
+    this.reads = null;
     setShared(WORK, state);
   }
 
@@ -522,7 +532,7 @@ export default class Tickets extends View {
 
   /** Machine `host` for people, with the clone at `root` when it has several (work.js where()). */
   where(host, root) {
-    return where(this.hosts(), shared(REPORTS), host, root);
+    return where(this.hosts(), this.read(REPORTS), host, root);
   }
 
   /** Runs bash `script` in a new tab on Herdr machine `machine`, in a space in folder `root` if one is, else a new one. */
@@ -546,8 +556,8 @@ export default class Tickets extends View {
 
   /** Machine `host`'s pick() for the picked ticket: the clone Start work uses there and its state. */
   pickOn(host) {
-    const work = shared(WORK), id = String(this.ticket()?.ref);
-    return { host, ...pick(id, this.workOf(id), shared(REPORTS), host, work?.claims) };
+    const work = this.read(WORK), id = String(this.ticket()?.ref);
+    return { host, ...pick(id, this.workOf(id), this.read(REPORTS), host, work?.claims) };
   }
 
   /** Opens Start work's form on the suggested machine (or closes it); `away`: not one the ticket claims a clone on. */
@@ -565,7 +575,7 @@ export default class Tickets extends View {
   /** Start work with `p` (pick() on its host): the clone's env (a new clone: the machine's first one's, else its
    *  gen), the plan's branch and Pi's default start. */
   startAt(p, cx) {
-    const first = /** @type {any} */ (shared(REPORTS))?.[p.host]?.report?.andromeda?.[0];
+    const first = /** @type {any} */ (this.read(REPORTS))?.[p.host]?.report?.andromeda?.[0];
     this.start = { ...p, env: (p.root ? this.startFolder(p)?.env : first?.env || this.hosts().get(p.host)?.gen?.toLowerCase()) || "",
       update: !!updateScript() && !this.hosts().get(p.host)?.laptop, free: true };
     const next = this.ticket() && this.startPlan(this.ticket());
@@ -578,7 +588,7 @@ export default class Tickets extends View {
   /** The andromeda clone (as last probed) Start work is on; a new clone: { name, path } only. */
   startFolder({ host, root, clone, path } = this.start || {}) {
     if (!root) return clone ? { name: clone, path } : undefined;
-    return /** @type {any} */ (shared(REPORTS))?.[host]?.report?.andromeda?.find((a) => a.path === root);
+    return /** @type {any} */ (this.read(REPORTS))?.[host]?.report?.andromeda?.find((a) => a.path === root);
   }
 
   /** Start work's plan on the form's folder (work.js plan(): case, branch), the ticket's history and last session,
@@ -638,10 +648,10 @@ export default class Tickets extends View {
     const s = this.start, a = this.startFolder(), id = String(x.ref), p = this.startPlan(x);
     const piOnly = !!a && p.case === 1;
     // The machines it moves from, and the work there that a move would leave behind (Settle's check).
-    const away = s.host ? claimedElsewhere(shared(WORK)?.claims, id, s.host) : [];
+    const away = s.host ? claimedElsewhere(this.read(WORK)?.claims, id, s.host) : [];
     const from = [...new Set(away.map((k) => k.slice(0, k.indexOf(":"))))];
     const w = this.workOf(id), place = (host, root) => this.where(host, root);
-    const left = s.free && from.length ? unsaved({ ...w, folders: (w?.folders || []).filter((f) => from.includes(f.host)) }, shared(REPORTS), id, place) : "";
+    const left = s.free && from.length ? unsaved({ ...w, folders: (w?.folders || []).filter((f) => from.includes(f.host)) }, this.read(REPORTS), id, place) : "";
     const names = from.map((h) => this.where(h)).join(", ");
     const why = !s.host ? "No machine: is the Machines panel's list empty?" : !a ? `${this.where(s.host)}: ${s.state}`
       : left ? `Push first, or keep it on ${names}: ${left}`
@@ -681,8 +691,8 @@ export default class Tickets extends View {
    *  neither a space, a live folder nor a claim (nothing to settle). */
   settlePlan(id) {
     const w = this.workOf(id), open = ticketSpaces(spaces(), id);
-    if (!open.length && !w?.folders.some((f) => f.live) && !Object.values(shared(WORK)?.claims || {}).includes(id)) return null;
-    return { spaces: open, why: unsaved(w, shared(REPORTS), id, (host, root) => this.where(host, root)) };
+    if (!open.length && !w?.folders.some((f) => f.live) && !Object.values(this.read(WORK)?.claims || {}).includes(id)) return null;
+    return { spaces: open, why: unsaved(w, this.read(REPORTS), id, (host, root) => this.where(host, root)) };
   }
 
   /** Settles ticket `id`: closes its "#id" spaces (Pi sessions stay on disk), ends its claims, records the
@@ -883,7 +893,7 @@ export default class Tickets extends View {
       };
     }
     if (attr.startsWith("start_") && this.start) {
-      const reports = /** @type {any} */ (shared(REPORTS)) || {}, s = this.start, a = this.startFolder();
+      const reports = /** @type {any} */ (this.read(REPORTS)) || {}, s = this.start, a = this.startFolder();
       if (attr === "start_machine") {
         // Each row says the machine's state; the clone comes with it (pick()).
         return { attr, type: "select", value: s.host, text: s.host ? this.where(s.host, s.root) : "Machine…", placeholder: !s.host,
@@ -1241,7 +1251,8 @@ export default class Tickets extends View {
   }
 
   render(cx) {
-    this.memo = null; // workOf(): the shared work state may have changed since
+    this.memo = null; // workOf(), read(): the shared work state may have changed since
+    this.reads = null;
     if (this.cards) return this.cards.render();
     const t = theme();
     const off = this.off();
