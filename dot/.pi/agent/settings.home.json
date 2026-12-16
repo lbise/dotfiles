@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.6.0",
+  "lastChangelogVersion": "1.10.0",
   "defaultProvider": "anthropic",
   "defaultModel": "claude-opus-5-5",
   "defaultThinkingLevel": "high",
@@ -32,7 +32,6 @@
     "npm:@pi-plugins/claude-oauth"
   ],
   "hideThinkingBlock": false,
-  "showCacheMissNotices": true,
   "tuiMode": "fullscreen",
   "defaultProjectTrust": "always",
   "defaultTools": [
@@ -43,7 +42,14 @@
   },
   "deviceId": "5f692a7a-a7a5-46f4-8b4e-1f2e27b20c64",
   "extensionChangelogVersions": {
-    "{\"source\":\"npm:pi-context-view\",\"scope\":\"user\"}": "0.8.4",
-    "{\"source\":\"npm:pi-footer\",\"scope\":\"user\"}": "0.5.1"
+    "{\"source\":\"npm:pi-context-view\",\"scope\":\"user\"}": "0.10.0",
+    "{\"source\":\"npm:pi-footer\",\"scope\":\"user\"}": "0.5.1",
+    "{\"source\":\"npm:@pi-plugins/claude-oauth\",\"scope\":\"user\"}": "0.3.15"
+  },
+  "notices": {
+    "cacheMisses": true,
+    "cacheWarming": true,
+    "compactionCosts": true,
+    "reasoningDrops": true
   }
 }
