@@ -18,6 +18,7 @@ COMMON_LINKS=(
     ".tmux.conf"
     ".tmux/plugins"
     ".config/nvim"
+    ".config/drovx/shards/mission-control"
     ".config/opencode"
     ".config/herdr/config.toml"
     ".config/herdr-tickets"

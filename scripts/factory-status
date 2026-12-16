@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Read-only: watch -n 3 ~/.scripts/factory-status at the main checkout."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+
+
+def events(owner):
+    """Only emit delegate metadata, never prompts, tool arguments or session paths."""
+    sessions = Path(os.getenv('PI_CODING_AGENT_SESSION_DIR', Path.home() / '.pi/agent/sessions'))
+    if not re.fullmatch(r'[a-zA-Z0-9-]+', owner):
+        return {}
+    tasks = {}
+    for log in sessions.glob('**/*_' + owner + '.jsonl'):
+        with log.open() as f:
+            for line in f:
+                if '"delegate-task"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # A concurrent append can leave a partial final line.
+                if entry.get('customType') != 'delegate-task':
+                    continue
+                d = entry['data']
+                key = d['taskId']
+                if d['phase'] == 'started':
+                    tasks[key] = dict(title=d.get('title'), started=entry.get('timestamp'))
+                elif d['phase'] == 'ended':
+                    task = tasks.setdefault(key, {})
+                    task.update(status=d.get('status'), ended=entry.get('timestamp'),
+                                model=d.get('model'), tokens=d.get('tokens'), cost=d.get('cost'))
+        # Limit live detail to metadata from the tail of this parent's own children.
+        for key, task in tasks.items():
+            if task.get('status') or not re.fullmatch(r'[a-zA-Z0-9-]+', key):
+                continue
+            child = next(log.parent.glob('*_' + key + '.jsonl'), None)
+            if not child:
+                continue
+            try:
+                with child.open('rb') as f:
+                    f.seek(max(0, child.stat().st_size - 65536))
+                    lines = f.readlines()
+            except OSError:
+                continue
+            for line in reversed(lines):
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                msg = entry.get('message', {})
+                if not isinstance(msg, dict) or 'role' not in msg:
+                    continue
+                if 'last' not in task:
+                    tool = msg.get('toolName') or next((c.get('name') for c in msg.get('content', [])
+                        if isinstance(c, dict) and c.get('type') == 'toolCall'), None)
+                    task.update(last=entry.get('timestamp'), tool=tool)
+                if msg.get('role') == 'assistant':
+                    task['model'] = msg.get('model')
+                    break
+    return tasks
+
+
+def build_locks():
+    locks = {}
+    try:
+        rows = subprocess.check_output(['lslocks', '-nr', '-o', 'PID,MODE,PATH'], text=True)
+    except (OSError, subprocess.CalledProcessError):
+        return locks
+    for row in rows.splitlines():
+        if not row.endswith('/.factory/build.lock'):
+            continue
+        pid, mode, _ = row.split(maxsplit=2)
+        tree = os.path.realpath('/proc/' + pid + '/cwd')
+        if mode.endswith('*'):
+            locks.setdefault(tree, 'waiting for build lock')
+        else:
+            locks[tree] = 'holds build lock'
+    return locks
+
+
+def snapshot():
+    state = Path('.factory/state.json')
+    if not state.exists():
+        return None
+    run = json.loads(state.read_text())
+    tasks = events(run['owner'])
+    locks = build_locks()
+    tickets = []
+    for key, ticket in run['tickets'].items():
+        stage = ticket['stage']
+        pilot = tasks.get(ticket.get('pilot_id'), {})
+        current = tasks.get(ticket.get('review_id'), {}) if stage == 'review' else pilot
+        detail = ''
+        if stage in ('pilot', 'review'):
+            detail = current.get('status') or ('started; no end recorded' if current else 'no session event')
+            if stage == 'pilot' and not current.get('status'):
+                detail = locks.get(ticket['tree'], detail)
+        elif stage == 'reviewed' and ticket.get('policy') != 'auto':
+            detail = ticket.get('escalation') or 'needs operator approval'
+        elif stage == 'blocked':
+            detail = ticket.get('blocked_note', '')[:1000]
+        title = pilot.get('title') or ticket.get('branch') or 'Ticket'
+        title = re.sub(r'^#' + re.escape(key) + r'\s+', '', title).strip()
+        tickets.append(dict(id=key, title=title, stage=stage, detail=detail,
+                            policy=ticket['integration_mode'] if stage == 'integrating' else ticket.get('policy', 'manual'),
+                            sha=(ticket.get('merged_sha') or ticket.get('tip') or '')[:8],
+                            started=current.get('started'), ended=current.get('ended'),
+                            last=current.get('last'), tool=current.get('tool'),
+                            model=current.get('model'), tokens=pilot.get('tokens'), cost=pilot.get('cost')))
+    return dict(project=Path.cwd().name, host=socket.gethostname().split('.')[0],
+                slots=run['slots'], total=run['total'], tickets=tickets)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--json', action='store_true')
+    args = parser.parse_args()
+    try:
+        data = snapshot()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit(f'Cannot read factory status: {error}')
+    if args.json:
+        print(json.dumps(data or dict(project=Path.cwd().name, tickets=[])))
+    elif not data:
+        raise SystemExit('No factory state here. Run from the main checkout.')
+    else:
+        tickets = data['tickets']
+        active = sum(t['stage'] not in ('merged', 'abandoned') for t in tickets)
+        print(f"Slots {active}/{data['slots']}    Started {len(tickets)}/{data['total']}")
+        for t in tickets:
+            print(f"#{t['id']:<7} {t['stage']:<13} {t['detail']}")

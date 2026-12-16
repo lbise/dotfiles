@@ -1,0 +1,5 @@
+{
+  "width": 388,
+  "order": 10,
+  "commands": [["bash", "snapshot.sh"]]
+}
