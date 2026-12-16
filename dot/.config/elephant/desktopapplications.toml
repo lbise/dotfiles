@@ -1,0 +1,3 @@
+# Launch apps through Hyprland so they open on the workspace they were started from
+# (see scripts/system/system-launch.sh).
+launch_prefix = "system-launch.sh uwsm-app --"
