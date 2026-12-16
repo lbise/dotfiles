@@ -154,7 +154,8 @@ export default function delegateExtension(pi: ExtensionAPI) {
     const live = (id: string, startedAt: number, progress: TaskProgress, background: boolean) => ({
       id, background, startedAt, taskId: progress.taskId || null, title: progress.title, agent: progress.agent,
       status: progress.status, sessionPath: progress.sessionPath ?? null, currentTool: progress.currentTool ?? null,
-      model: progress.model ?? null, turns: progress.turns ?? 0, tokens: progress.tokens ?? 0, cost: progress.cost ?? 0,
+      model: progress.model ?? null, thinking: progress.thinking ?? null,
+      turns: progress.turns ?? 0, tokens: progress.tokens ?? 0, cost: progress.cost ?? 0,
     });
     pi.events.emit(TASKS_EVENT, [
       ...[...foreground].map(([id, run]) => live(id, run.startedAt, run.progress, false)),

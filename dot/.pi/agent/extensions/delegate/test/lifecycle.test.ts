@@ -197,6 +197,7 @@ test("running subagents are published on delegate:tasks until they end", async (
     assert.equal(live.length, 1);
     assert.equal(live[0].background, true);
     assert.equal(live[0].status, "running");
+    assert.equal(live[0].thinking, "off");
     assert.ok(live[0].sessionPath && existsSync(live[0].sessionPath), "the child session file exists while it runs");
     assert.ok(live[0].id, "carries the tool call id");
     h.release("a");
