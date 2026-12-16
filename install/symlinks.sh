@@ -28,6 +28,7 @@ COMMON_LINKS=(
     ".config/shell/ssh-auth-sock.sh"
     ".config/shell/herdr-display.sh"
     ".pi/agent/prompts"
+    ".pi/agent/agents"
     # Includes pi-footer.json at ~/.pi/agent/extensions/pi-footer.json.
     ".pi/agent/extensions"
     ".pi/agent/themes"
