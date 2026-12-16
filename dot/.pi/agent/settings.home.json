@@ -44,7 +44,7 @@
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-context-view\",\"scope\":\"user\"}": "0.10.0",
     "{\"source\":\"npm:pi-footer\",\"scope\":\"user\"}": "0.5.1",
-    "{\"source\":\"npm:@pi-plugins/claude-oauth\",\"scope\":\"user\"}": "0.3.15"
+    "{\"source\":\"npm:@pi-plugins/claude-oauth\",\"scope\":\"user\"}": "0.3.16"
   },
   "notices": {
     "cacheMisses": true,
