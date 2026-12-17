@@ -22,6 +22,7 @@ FROM = {
     'ready': {'pilot'},
     'review': {'ready'},
     'reviewed': {'review'},
+    'followup': {'reviewed'},
     'integrate': {'reviewed'},
 }
 
@@ -94,7 +95,7 @@ def integrate(state, key, ticket, tip, mode, evidence):
         ticket.update(stage='reviewed', escalation=str(error))
         save(state)
         raise SystemExit(f'Integration stopped; manual attention required: {error}') from error
-    ticket.update(stage='merged', merged_sha=tested, policy=mode)
+    ticket.update(stage='postmerge' if ticket.get('followup') else 'merged', merged_sha=tested, policy=mode)
     state['merged'].append(key)
 
 
@@ -138,7 +139,7 @@ def update(state, command, args):
                 state.get('inbox', {}).pop(key, None)
         return state
     key, detail, *options = args
-    require(not options or command in {'integrate', 'reviewed'}, 'Unexpected options')
+    require(not options or command in {'integrate', 'reviewed', 'followup', 'verified'}, 'Unexpected options')
     require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', key), 'Invalid ticket ID')
     require(detail.strip(), 'Missing task ID or evidence')
     tree = (STATE.parent / 'trees' / key).absolute()
@@ -161,8 +162,20 @@ def update(state, command, args):
     # A dispatch, transition or policy change supersedes the previous question.
     entries = state.get('inbox', {})
     outcome = entries.get(key, {}).get('reply', {}).get('state')
+    if command in {'followup', 'integrate', 'verified'}:
+        require(key not in entries or outcome == 'resolved', 'Resolve or clear the outstanding request first')
     if command == 'pilot' or outcome not in ('resolved', 'rejected'):
         entries.pop(key, None)
+    if command == 'verified':
+        require(t['stage'] == 'postmerge' and detail == t['merged_sha']
+                and len(options) == 1 and options[0].strip(), 'Expected pending integration SHA and evidence')
+        git('merge-base', '--is-ancestor', detail, 'refs/heads/' + state['branch'])
+        t.update(stage='merged', verified_note=options[0])
+        t.pop('activity', None)
+        t.pop('summary', None)
+        return state
+    if t['stage'] == 'postmerge':
+        require(command == 'abandoned', 'Already merged; verify or explicitly abandon the outstanding check')
     if command == 'manual':
         t.update(policy='manual', escalation=detail)
         return state
@@ -173,17 +186,19 @@ def update(state, command, args):
         require(detail != t.get('pilot_id'), 'Pilot cannot review its own work')
         t[field] = detail
         return state
-    t.pop('activity', None)
-    t.pop('summary', None)
+    if command != 'followup':
+        t.pop('activity', None)
+        t.pop('summary', None)
     if command == 'pilot':
         t.pop('tip', None)
+        t.pop('followup', None)
     if command not in {'blocked', 'abandoned'}:
         require(t['stage'] in FROM.get(command, set()), 'Invalid transition')
     if command in {'ready', 'reviewed'}:
         require(t.get(t['stage'] + '_id'), 'No task recorded for this stage')
     if command == 'review':
         require('review' not in active, 'Review already occupied')
-    if command in {'ready', 'review', 'reviewed', 'integrate'}:
+    if command in {'ready', 'review', 'reviewed', 'followup', 'integrate'}:
         tip = clean_head(branch, tree)
         if command == 'ready':
             require(tip != t['base'], 'No Pilot commit')
@@ -199,6 +214,11 @@ def update(state, command, args):
         if command == 'reviewed' and (options != ['auto'] or t.get('policy') != 'auto'
                                       or not allows_auto(key, t['base'], tip)):
             t['policy'] = 'manual'
+        if command == 'followup':
+            require(detail == tip and len(options) == 1 and inbox.text(options[0]),
+                    'Expected exact reviewed SHA and public post-merge check')
+            t.update(policy='manual', followup=options[0])
+            return state
         if command == 'integrate':
             require(detail == tip and len(options) == 2, 'Expected exact reviewed SHA, mode and evidence')
             require('integrating' not in active, 'Reconcile interrupted integration first')

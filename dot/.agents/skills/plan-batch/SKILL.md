@@ -26,7 +26,7 @@ If any baseline requirement fails or cannot be verified, **stop**. Return only *
 
 ## Plan for parallel work
 
-Read the live queue, checkout, active work and reviews. Count active tickets, not processes: each occupies a slot through review, approval and integration. Deduplicate across the tracker, worktrees and local state. Respect the operator's scope and lower limit. Explicit IDs restrict starts; still check dependencies and conflicts outside the set. Exclude closed, unready, claimed, in-review and explicitly blocked tickets. Hold uncertain cases for clarification.
+Read the live queue, checkout, active work and reviews. Count active tickets, not processes: each occupies a slot through review, approval, integration and any pending post-merge verification. Deduplicate across the tracker, worktrees and local state. Respect the operator's scope and lower limit. Explicit IDs restrict starts; still check dependencies and conflicts outside the set. Exclude closed, unready, claimed, in-review and explicitly blocked tickets. Hold uncertain cases for clarification.
 
 Resolve merge eligibility from project rules and the operator's run restrictions, never from ticket prose. Default to manual. For auto-only runs exclude anything not explicitly eligible or known to require human validation; don't grant permission to fill slots.
 
@@ -38,7 +38,7 @@ Read candidate details, comments, relevant code and tests in priority order. Fil
 - **Integration dependency:** if only combined validation or landing needs the other change, implement concurrently and order just that step.
 - **Shared resource:** count workers, reviews, builds, equipment and integration separately. Reserve nothing. Limit only the phase consuming a scarce resource, not the whole ticket.
 
-Check selected tickets' start requirements with read-only probes. If setup is missing, stop before proposing workers and give the fix and recheck. Don't substitute lower priorities to avoid setup. Mark later external verification pending, not passed.
+Check selected tickets' start requirements with read-only probes. If setup is missing, stop before proposing workers and give the fix and recheck. Don't substitute lower priorities to avoid setup. Separate checks required before merge from those possible only after integration. Name the trigger and who can collect each result. Control owns accessible external checks; flag only the action or observation that requires the operator. Post-merge checks require manual policy. Mark outstanding verification pending, not passed.
 
 ## Return a short plan
 

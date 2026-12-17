@@ -199,11 +199,15 @@ def snapshot():
                 detail = lock[0]
         elif stage == 'reviewed' and ticket.get('policy') != 'auto':
             detail = ticket.get('escalation') or 'needs operator approval'
+        elif stage == 'postmerge':
+            detail = ticket['followup']
         elif stage == 'blocked':
             detail = ticket.get('blocked_note', '')[:1000]
         title = pilot.get('title') or ticket.get('branch') or 'Ticket'
         title = re.sub(r'^#' + re.escape(key) + r'\s+', '', title).strip()
         attention, bound = inbox.display(run, key)
+        if attention and not attention.get('reply') and stage in ('reviewed', 'postmerge'):
+            detail = attention['reason']
         revision = ticket.get('merged_sha') or ticket.get('tip') or bound or ''
         observation = activity(ticket, current, lock)
         if lock and observation.get('kind') in ('building', 'testing', 'verifying'):
@@ -211,6 +215,7 @@ def snapshot():
         tickets.append(dict(id=key, title=title, stage=stage, detail=detail,
                             activity={k: v for k, v in observation.items() if v and k in ('kind', 'label', 'since', 'observedAt')},
                             summary=ticket.get('summary'), attention=attention, recent=recent(key, ticket, tasks),
+                            followup=ticket.get('followup') if stage in ('reviewed', 'integrating', 'postmerge') else None,
                             revision=revision if re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', revision) else None,
                             policy=ticket['integration_mode'] if stage == 'integrating' else ticket.get('policy', 'manual'),
                             sha=revision[:8],

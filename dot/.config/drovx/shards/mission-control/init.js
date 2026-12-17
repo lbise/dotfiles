@@ -26,7 +26,7 @@ const run = kit.resource(async () => {
 
 const stages = {
   reserved: "Reserved", pilot: "Assigned", ready: "Review queued", review: "In review",
-  reviewed: "Reviewed", integrating: "Verifying", merged: "Merged", abandoned: "Stopped", blocked: "Blocked",
+  reviewed: "Reviewed", integrating: "Verifying", postmerge: "Merged locally", merged: "Merged", abandoned: "Stopped", blocked: "Blocked",
 };
 const requests = { choice: "Decision", evidence: "Test results", confirmation: "Confirm in chat" };
 const receipts = {
@@ -48,11 +48,15 @@ function status(t, reply) {
   if (reply && ["queued", "received"].includes(reply.state))
     return ["Replies", receipts[reply.state][0], "info"];
   if (q && q.kind === "waiting") return ["Waiting", q.relatedTicket ? "Waiting on #" + q.relatedTicket : "Waiting", "neutral"];
+  if (q && !reply && q.kind === "choice" && q.instructions) return ["Needs you", "Action", "warning"];
   if (q && !reply && requests[q.kind]) return ["Needs you", requests[q.kind], "warning"];
   if (failed(t)) return ["Check in chat", t.detail === "failed" ? "Failed" : "Interrupted", "danger"];
   if (t.stage === "blocked") return ["Check in chat", "Blocked", "danger"];
-  if (t.stage === "reviewed" && t.policy !== "auto") return ["Check in chat", "Reviewed", "warning"];
   const a = t.activity;
+  if (t.stage === "postmerge") return ["Waiting", "Checks pending", "neutral"];
+  if (t.stage === "reviewed" && a && a.kind === "verifying") return ["In progress", "Verifying", "info"];
+  if (t.stage === "reviewed" && a && a.kind === "waiting") return ["Waiting", "Waiting", "neutral"];
+  if (t.stage === "reviewed" && t.policy !== "auto") return ["Check in chat", "Reviewed", "warning"];
   if (t.detail === "holds build lock") return ["In progress", "Build slot held", "info"];
   if (t.detail === "waiting for build lock") return ["Waiting", "Build queued", "neutral"];
   if (a && a.kind === "waiting") return ["Waiting", "Waiting", "neutral"];
@@ -131,7 +135,7 @@ function response(d, t, draft, reply) {
   const busy = sending === key;
   const note = draft.note || "";
   const valid = q.kind === "choice" ? !!draft.option : q.kind !== "evidence" || validNote(note);
-  const action = q.kind === "choice" ? "Send decision" : q.kind === "evidence" ? "Send results" : "Request confirmation in chat";
+  const action = q.kind === "choice" ? (q.instructions ? "Send update" : "Send decision") : q.kind === "evidence" ? "Send results" : "Request confirmation in chat";
   return ui.col({ key: "reply:" + key, w: "full", gap: 10 }, [
     ...(q.options || []).map(o => {
       const on = draft.option === o.id;
@@ -146,7 +150,6 @@ function response(d, t, draft, reply) {
       ]);
     }),
     q.kind === "evidence" && ui.col({ key: "report", w: "full", gap: 8 }, [
-      body(q.instructions),
       ui.box({ key: "editor", w: "full", minH: 76, px: 10, py: 8, fill: "surface", radius: 6, border: "border", borderWidth: 1 }, [
         ui.input({ key: "mission-control:" + q.requestId, value: note, label: "Test results for #" + t.id,
           placeholder: "Paste results or a report reference", newlineOnEnter: true, disabled: busy,
@@ -186,14 +189,14 @@ function details(d, row) {
   const { t, label, tone, draft, reply } = row;
   const q = t.attention;
   const a = t.activity;
-  const running = !done(t) && !q && !["blocked", "reviewed"].includes(t.stage);
+  const running = !done(t) && !q && !["blocked", "reviewed", "postmerge"].includes(t.stage);
   const at = t.last || (a && a.observedAt) || t.ended || t.started;
   const info = [t.policy === "auto" ? "Auto merge" : "Manual merge"];
   if (t.model) info.push(t.model.split("/").pop());
   if (t.started && t.ended) info.push(Math.max(1, Math.round((Date.parse(t.ended) - Date.parse(t.started)) / 60000)) + " min");
   const activity = running && (a && a.kind !== "unknown" ? a.label : t.detail);
   const revision = t.revision || t.sha;
-  const text = t.summary || (!q && !running && t.detail);
+  const text = t.summary || (!q && !running && t.stage !== "postmerge" && t.detail);
   return ui.col({ key: "detail:" + t.id, minW: 276, grow: 2, gap: 12 }, [
     ui.row({ w: "full", align: "center", gap: 8 }, [
       kit.meta("#" + t.id, { mono: true }), kit.chip(label, tone), ui.spacer(),
@@ -206,9 +209,14 @@ function details(d, row) {
     !!activity && activity !== label && body(activity, { weight: "medium" }),
     running && !!at && meta((t.tool ? "Last tool: " + t.tool : "Last activity") + " · " + kit.ago(Date.parse(at))),
     !!text && body(text),
+    !!t.followup && ui.col({ w: "full", gap: 4 }, [
+      kit.label(t.stage === "postmerge" ? "Still to verify" : "After the local merge"),
+      body(t.followup),
+    ]),
     !!q && kit.rule(),
     !!q && body(q.reason, { weight: "medium" }),
-    !!q && !reply && meta(q.next),
+    !!q && !reply && !!q.instructions && body(q.instructions),
+    !!q && !reply && meta("Next: " + q.next),
     response(d, t, draft, reply),
     !q && row.group === "Check in chat" && meta(d.runId
       ? "No request is open here. Ask Flight Control to publish the next step."
@@ -239,7 +247,7 @@ function board(d) {
   const current = rows.find(r => r.t.id === selected) || ordered.find(g => g.length)[0];
   selected = current.t.id;
   const used = rows.filter(r => !done(r.t)).length;
-  const merged = rows.filter(r => r.t.stage === "merged").length;
+  const merged = rows.filter(r => ["merged", "postmerge"].includes(r.t.stage)).length;
   const reported = d.tickets.filter(t => t.tokens != null && t.cost != null);
   const tokens = reported.reduce((sum, t) => sum + t.tokens, 0);
   const cost = reported.reduce((sum, t) => sum + t.cost, 0);

@@ -270,6 +270,66 @@ esac
         self.ctl('abandoned', '2', 'operator stopped')
         self.ctl('reserve', '3', 'pilot-fast', fails=True)
 
+    def test_postmerge_check_is_manual_and_holds_slot_on_the_landed_revision(self):
+        self.hook('auto')
+        self.ctl('init', '1', '2', 'work')
+        tree = self.reviewed()
+        tip = self.tip()
+        check = 'After main is pushed, Control will check the hosted build.'
+        self.publish('waiting')
+        self.ctl('followup', '1', tip, check, fails=True)
+        self.ctl('integrate', '1', tip, 'auto', 'still waiting', fails=True)
+        self.assertEqual(self.snapshot()['tickets'][0]['attention']['kind'], 'waiting')
+        self.ctl('clear', '1')
+        self.ctl('followup', '1', 'stale', check, fails=True)
+        self.ctl('followup', '1', tip, ' ', fails=True)
+        self.ctl('followup', '1', tip, check)
+        ticket, = self.snapshot()['tickets']
+        self.assertEqual((ticket['stage'], ticket['policy'], ticket['followup']), ('reviewed', 'manual', check))
+        self.ctl('verified', '1', tip, 'premature', fails=True)
+        self.ctl('integrate', '1', tip, 'auto', 'not allowed', fails=True)
+        self.git('commit', '--allow-empty', '-qm', 'other ticket')
+        state = json.loads(self.ctl('integrate', '1', tip, 'manual', 'approved with follow-up'))
+        landed = state['tickets']['1']['merged_sha']
+        self.assertNotEqual(landed, tip)
+        self.assertEqual(state['merged'], ['1'])
+        self.git('worktree', 'remove', str(tree))
+        self.ctl('progress', '1', 'waiting', 'No main run yet')
+        request = self.publish('choice', instructions='Push main from the main checkout.',
+                               options=[dict(id='done', label='Pushed'), dict(id='later', label='Later')])
+        ticket, = self.snapshot()['tickets']
+        self.assertEqual((ticket['stage'], ticket['revision'], ticket['followup']), ('postmerge', landed, check))
+        self.assertIn('Push main', ticket['attention']['instructions'])
+        self.respond(dict(request, option='done'))
+        self.ctl('verified', '1', landed, 'unchecked answer', fails=True)
+        self.assertEqual(json.loads(self.ctl('pending'))[0]['revision'], landed)
+        self.ctl('ack', request['requestId'])
+        self.ctl('finish', request['requestId'], 'resolved', 'Checking the build')
+        self.ctl('publish', '1', stdin=json.dumps(dict(kind='confirmation', reason='Again?', next='Merge')), fails=True)
+        self.ctl('blocked', '1', 'cannot restart merged work', fails=True)
+        self.ctl('verified', '1', tip, 'wrong revision', fails=True)
+        self.ctl('verified', '1', landed, ' ', fails=True)
+        self.ctl('reserve', '2', 'pilot-fast', fails=True)
+        self.ctl('init', '1', '1', 'replacement', fails=True)
+        self.ctl('verified', '1', landed, 'Hosted build passed')
+        ticket, = self.snapshot()['tickets']
+        self.assertEqual(ticket['stage'], 'merged')
+        self.assertIsNone(ticket['followup'])
+        self.ctl('reserve', '2', 'pilot-fast')
+
+    def test_followup_does_not_bypass_checks_or_survive_new_work(self):
+        self.hook('auto', 'false')
+        self.ctl('init', '1', '1', 'work')
+        self.reviewed()
+        self.ctl('followup', '1', self.tip(), 'Verify after deployment')
+        self.ctl('integrate', '1', self.tip(), 'manual', 'approved', fails=True)
+        ticket, = self.snapshot()['tickets']
+        self.assertEqual((ticket['stage'], ticket['followup']), ('reviewed', 'Verify after deployment'))
+        self.ctl('pilot', '1', 'fix failure')
+        ticket = json.loads(self.ctl('status'))['tickets']['1']
+        self.assertNotIn('followup', ticket)
+        self.assertEqual(ticket['policy'], 'manual')
+
     def test_auto_verifies_combined_tree_before_landing(self):
         self.hook('auto', 'test -f 1 && test -f newer')
         self.ctl('init', '1', '1', 'P1', 'auto-only')

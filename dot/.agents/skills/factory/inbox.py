@@ -46,6 +46,9 @@ def question(data):
     kind = data.get('kind')
     require(text(data.get('reason')) and text(data.get('next')), 'Need reason and next')
     allowed = {'kind', 'reason', 'next'}
+    if kind == 'evidence' or (kind == 'choice' and 'instructions' in data):
+        allowed.add('instructions')
+        require(text(data.get('instructions')), 'Need instructions')
     if kind == 'waiting':
         allowed.add('relatedTicket')
         require('relatedTicket' not in data or identifier(data['relatedTicket']), 'Invalid dependency')
@@ -59,11 +62,8 @@ def question(data):
                     and opt['id'] not in ids and text(opt['label']), 'Invalid option')
             ids.add(opt['id'])
         require('recommended' not in data or data['recommended'] in ids, 'Invalid recommendation')
-    elif kind == 'evidence':
-        allowed.add('instructions')
-        require(text(data.get('instructions')), 'Need instructions')
     else:
-        require(kind == 'confirmation', 'Invalid attention kind')
+        require(kind in ('evidence', 'confirmation'), 'Invalid attention kind')
     require(data.keys() <= allowed, 'Unexpected field')
     return data
 
@@ -71,7 +71,10 @@ def question(data):
 def publish(state, key, ticket, data):
     q = question(data)
     head = revision = None
-    if q['kind'] != 'waiting':
+    if ticket['stage'] == 'postmerge':
+        require(q['kind'] != 'confirmation', 'Already merged')
+        revision = ticket['merged_sha']
+    elif q['kind'] != 'waiting':
         tree = Path('.factory/trees') / key
         head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=tree, text=True).strip()
         require(not ticket.get('tip') or ticket['tip'] == head, 'Ticket revision changed')
@@ -79,6 +82,7 @@ def publish(state, key, ticket, data):
         if q['kind'] == 'confirmation':
             require(ticket['stage'] == 'reviewed' and ticket.get('policy', 'manual') == 'manual'
                     and revision and revision == ticket.get('tip'), 'Need manual reviewed commit')
+    if q['kind'] != 'waiting':
         q['requestId'] = uuid4().hex
     entry = dict(owner=state['owner'], runId=state['runId'], ticket=key, stage=ticket['stage'],
                  head=head, revision=revision, question=q)
@@ -99,6 +103,11 @@ def current(state, key):
             ticket['stage'] == 'reviewed' and ticket.get('policy', 'manual') == 'manual'
             and ticket.get('tip') == entry['revision'] == entry['head']):
         return False
+    if ticket['stage'] == 'postmerge':
+        # The Pilot tree may be gone, and its tip isn't necessarily the integrated commit.
+        return (ticket['merged_sha'] == entry['revision'] and subprocess.run(
+            ['git', 'merge-base', '--is-ancestor', entry['revision'], 'refs/heads/' + state['branch']],
+            stderr=subprocess.DEVNULL).returncode == 0)
     tree = Path('.factory/trees') / key
 
     def git(*args):

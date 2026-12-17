@@ -59,7 +59,11 @@ class MissionControl(unittest.TestCase):
 
         self.cmd('git', 'init', '-q', '-b', 'main')
         (self.repo / '.gitignore').write_text('/.factory/\n')
-        self.cmd('git', 'add', '.gitignore')
+        hook = self.repo / 'scripts/factory-integration'
+        hook.parent.mkdir()
+        hook.write_text('#!/bin/sh\n[ "$1" = verify ]\n')
+        hook.chmod(0o700)
+        self.cmd('git', 'add', '.gitignore', 'scripts')
         self.cmd('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base')
         ctl('init', '1', '1', 'test', 'manual')
         ctl('reserve', '7', 'pilot-standard')
@@ -71,7 +75,12 @@ class MissionControl(unittest.TestCase):
         ctl('review', '7', 'read only')
         ctl('task', '7', 'reviewer')
         ctl('reviewed', '7', 'passed', 'manual')
+        tip = ctl('status')['tickets']['7']['tip']
+        check = 'Check the hosted build when main is pushed.'
+        ctl('followup', '7', tip, check)
         for question, answer in [
+            (dict(kind='choice', instructions='Connect the test board.',
+                  options=[dict(id='a', label='Connected'), dict(id='b', label='Not available')]), dict(option='b')),
             (dict(kind='choice', options=[dict(id='a', label='Plan A'), dict(id='b', label='Plan B')],
                   recommended='a'), dict(option='b')),
             (dict(kind='evidence', instructions='Run the test'), dict(note='GPU 31 ms')),
@@ -84,6 +93,12 @@ class MissionControl(unittest.TestCase):
                 actions = ['option:b']
             if 'note' in answer:
                 actions = ['mission-control:' + request, dict(type='type', text=answer['note'])]
+            if question['kind'] == 'choice' and 'instructions' in question:
+                tree = render()
+                self.assertIn('Connect the test board.', tree)
+                self.assertIn('Send update', tree)
+                self.assertIn('AFTER THE LOCAL MERGE', tree)
+                self.assertIn(check, tree)
             tree = render(*actions, 'send:7')
             self.assertIn('Queued', tree)
             entry, = ctl('pending')
@@ -97,6 +112,17 @@ class MissionControl(unittest.TestCase):
         self.assertIn('Branch commit ', tree)
         self.assertIn('REPLY · RESOLVED', tree)
         self.assertEqual(ctl('status')['tickets']['7']['stage'], 'reviewed')
+        landed = ctl('integrate', '7', tip, 'manual', 'approved')['tickets']['7']['merged_sha']
+        tree = render()
+        self.assertIn('Merged locally', tree)
+        self.assertIn('Checks pending', tree)
+        self.assertIn('STILL TO VERIFY', tree)
+        self.assertIn(check, tree)
+        self.assertNotIn('send:7', tree)
+        ctl('verified', '7', landed, 'Hosted build passed')
+        tree = render()
+        self.assertNotIn(check, tree)
+        self.assertIn('0/1 slots', tree)
 
 
 if __name__ == '__main__':
