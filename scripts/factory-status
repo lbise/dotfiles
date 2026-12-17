@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only: watch -n 3 ~/.scripts/factory-status at the main checkout."""
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'dot/.agents/skills
 import inbox
 
 
-def events(owner):
+def events(owner, tracked):
     """Only emit delegate metadata, never prompts, tool arguments or session paths."""
     sessions = Path(os.getenv('PI_CODING_AGENT_SESSION_DIR', Path.home() / '.pi/agent/sessions'))
     if not re.fullmatch(r'[a-zA-Z0-9-]+', owner):
@@ -33,15 +34,20 @@ def events(owner):
                     continue
                 d = entry['data']
                 key = d['taskId']
+                if key not in tracked:
+                    continue
                 if d['phase'] == 'started':
-                    tasks[key] = dict(title=d.get('title'), started=entry.get('timestamp'))
+                    tasks[key] = dict(title=d.get('title'), started=entry.get('timestamp'),
+                                      resumed=key in tasks, run=d.get('runId'))
                 elif d['phase'] == 'ended':
                     task = tasks.setdefault(key, {})
+                    if task.get('run') and task['run'] != d.get('runId'):
+                        continue
                     task.update(status=d.get('status'), ended=entry.get('timestamp'),
                                 model=d.get('model'), tokens=d.get('tokens'), cost=d.get('cost'))
         # Limit live detail to metadata from the tail of this parent's own children.
         for key, task in tasks.items():
-            if task.get('status') or not re.fullmatch(r'[a-zA-Z0-9-]+', key):
+            if not key or not re.fullmatch(r'[a-zA-Z0-9-]+', key):
                 continue
             child = next(log.parent.glob('*_' + key + '.jsonl'), None)
             if not child:
@@ -60,16 +66,82 @@ def events(owner):
                 msg = entry.get('message', {})
                 if not isinstance(msg, dict) or 'role' not in msg:
                     continue
-                if task.get('started') and entry.get('timestamp', '') < task['started']:
+                at = entry.get('timestamp', '')
+                if task.get('started') and at < task['started']:
                     break  # A resumed delegate reuses its child log.
-                if 'last' not in task:
+                if task.get('ended') and at > task['ended']:
+                    continue
+                if 'last' not in task and not task.get('status'):
                     tool = msg.get('toolName') or next((c.get('name') for c in msg.get('content', [])
                         if isinstance(c, dict) and c.get('type') == 'toolCall'), None)
-                    task.update(last=entry.get('timestamp'), tool=tool)
-                if msg.get('role') == 'assistant':
-                    task['model'] = msg.get('model')
-                    break
+                    task.update(last=at, tool=tool)
+                    if tool and at and msg['role'] == 'assistant':
+                        task.setdefault('recent', []).append(dict(at=at, label=tool.capitalize() + ' requested'))
+                if msg['role'] == 'assistant' and msg.get('model'):
+                    task.setdefault('model', msg['model'])
+                if at and msg['role'] == 'toolResult' and msg.get('toolName'):
+                    result = ' failed' if msg.get('isError') else ' completed'
+                    task.setdefault('recent', []).append(dict(at=at, label=msg['toolName'].capitalize() + result))
+                    if len(task['recent']) >= 5 and task.get('model'):
+                        break
     return tasks
+
+
+def recent(key, ticket, tasks):
+    history, tools = [], []
+    for role, field in [('Pilot', 'pilot_id'), ('Reviewer', 'review_id')]:
+        task = tasks.get(ticket.get(field), {})
+        if task.get('started'):
+            action = ' resumed' if task.get('resumed') else ' started'
+            history.append(dict(at=task['started'], label=role + action))
+        tools.extend(task.get('recent', [])[:5])
+        if task.get('ended'):
+            history.append(dict(at=task['ended'], label=role + ' ' + task['status']))
+    # The worktree can advance before Control records a reviewed revision.
+    if ticket.get('base') and inbox.identifier(key):
+        try:
+            sha, epoch = subprocess.check_output(
+                ['git', 'log', '-1', '--format=%H %ct', 'refs/heads/factory/' + key, '--'],
+                text=True, stderr=subprocess.DEVNULL, timeout=1).split()
+            if sha != ticket['base']:
+                at = datetime.fromtimestamp(int(epoch), timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+                history.append(dict(at=at, label='Branch commit ' + sha[:8]))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    # Do not let a burst of tool calls push out dispatch, commit and completion times.
+    history.extend(sorted(tools, key=lambda e: e['at'], reverse=True)[:5])
+    return sorted(history, key=lambda e: e['at'], reverse=True)
+
+
+def build_activity(holder):
+    """Only name a known Cargo action under the lock holder. Never return raw argv."""
+    def children(process):
+        ids = (process / 'task' / process.name / 'children').read_text().split()
+        return [process.parent / pid for pid in ids]
+
+    kinds = {'test': 'testing', 'build': 'building', 'clippy': 'verifying', 'check': 'verifying'}
+    try:
+        for proc in [holder, *children(holder)]:
+            if (proc / 'exe').readlink().name != 'cargo':
+                continue
+            args = (proc / 'cmdline').read_bytes().decode(errors='replace').split('\0')[1:]
+            args = args[:args.index('--')] if '--' in args else args
+            if not args or args[0] not in kinds:
+                continue
+            flags = [f for f in ('--workspace', '--all-targets', '--release') if f in args]
+            label = ' '.join(['cargo', args[0], *flags])
+            if args[0] == 'test':
+                for child in children(proc):
+                    try:
+                        suite = re.fullmatch(r'([A-Za-z0-9_]+)-[a-f0-9]{16}', (child / 'exe').readlink().name)
+                    except OSError:
+                        continue
+                    if suite:
+                        label += ' · ' + suite[1]
+                        break
+            return dict(kind=kinds[args[0]], label=label)
+    except OSError:
+        pass  # Process exited or procfs is restricted. Keep the lock observation.
 
 
 def build_locks():
@@ -84,9 +156,9 @@ def build_locks():
         pid, mode, _ = row.split(maxsplit=2)
         tree = os.path.realpath('/proc/' + pid + '/cwd')
         if mode.endswith('*'):
-            locks.setdefault(tree, 'waiting for build lock')
+            locks.setdefault(tree, ('waiting for build lock', None))
         else:
-            locks[tree] = 'holds build lock'
+            locks[tree] = ('holds build lock', Path('/proc') / pid)
     return locks
 
 
@@ -95,7 +167,10 @@ def activity(ticket, task, lock):
         if task.get('status'):
             return dict(kind='reported', label='Task ' + task['status'], observedAt=task.get('ended'))
         if lock:
-            return dict(kind='waiting' if lock.startswith('waiting') else 'unknown', label=lock)
+            label, holder = lock
+            if not holder:
+                return dict(kind='waiting', label=label)
+            return build_activity(holder) or dict(kind='unknown', label=label)
         if not ticket.get('activity') and task:
             kind = 'reviewing' if ticket['stage'] == 'review' else 'working'
             return dict(kind=kind, label='Task started; no end recorded',
@@ -108,18 +183,20 @@ def snapshot():
     if not state.exists():
         return None
     run = json.loads(state.read_text())
-    tasks = events(run['owner'])
+    tracked = {t[field] for t in run['tickets'].values() for field in ('pilot_id', 'review_id') if t.get(field)}
+    tasks = events(run['owner'], tracked)
     locks = build_locks()
     tickets = []
     for key, ticket in run['tickets'].items():
         stage = ticket['stage']
         pilot = tasks.get(ticket.get('pilot_id'), {})
         current = tasks.get(ticket.get('review_id'), {}) if stage == 'review' else pilot
+        lock = locks.get(ticket.get('tree')) if stage == 'pilot' else None
         detail = ''
         if stage in ('pilot', 'review'):
             detail = current.get('status') or ('started; no end recorded' if current else 'no session event')
-            if stage == 'pilot' and not current.get('status'):
-                detail = locks.get(ticket['tree'], detail)
+            if lock and not current.get('status'):
+                detail = lock[0]
         elif stage == 'reviewed' and ticket.get('policy') != 'auto':
             detail = ticket.get('escalation') or 'needs operator approval'
         elif stage == 'blocked':
@@ -128,10 +205,12 @@ def snapshot():
         title = re.sub(r'^#' + re.escape(key) + r'\s+', '', title).strip()
         attention, bound = inbox.display(run, key)
         revision = ticket.get('merged_sha') or ticket.get('tip') or bound or ''
-        observation = activity(ticket, current, locks.get(ticket.get('tree')) if stage == 'pilot' else None)
+        observation = activity(ticket, current, lock)
+        if lock and observation.get('kind') in ('building', 'testing', 'verifying'):
+            detail = observation['label']
         tickets.append(dict(id=key, title=title, stage=stage, detail=detail,
                             activity={k: v for k, v in observation.items() if v and k in ('kind', 'label', 'since', 'observedAt')},
-                            summary=ticket.get('summary'), attention=attention,
+                            summary=ticket.get('summary'), attention=attention, recent=recent(key, ticket, tasks),
                             revision=revision if re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', revision) else None,
                             policy=ticket['integration_mode'] if stage == 'integrating' else ticket.get('policy', 'manual'),
                             sha=revision[:8],

@@ -44,13 +44,11 @@ const failed = t => ["pilot", "review"].includes(t.stage) && ["failed", "interru
 function status(t, reply) {
   const q = t.attention;
   if (done(t)) return ["Finished", stages[t.stage], t.stage === "merged" ? "success" : "neutral"];
-  if (reply) {
-    const state = reply.state;
-    return ["Replies", receipts[state] ? receipts[state][0] : "Sent",
-      state === "rejected" ? "danger" : state === "resolved" ? "success" : "info"];
-  }
+  // The response belongs to a question. Its outcome is not the ticket's status.
+  if (reply && ["queued", "received"].includes(reply.state))
+    return ["Replies", receipts[reply.state][0], "info"];
   if (q && q.kind === "waiting") return ["Waiting", q.relatedTicket ? "Waiting on #" + q.relatedTicket : "Waiting", "neutral"];
-  if (q && requests[q.kind]) return ["Needs you", requests[q.kind], "warning"];
+  if (q && !reply && requests[q.kind]) return ["Needs you", requests[q.kind], "warning"];
   if (failed(t)) return ["Check in chat", t.detail === "failed" ? "Failed" : "Interrupted", "danger"];
   if (t.stage === "blocked") return ["Check in chat", "Blocked", "danger"];
   if (t.stage === "reviewed" && t.policy !== "auto") return ["Check in chat", "Reviewed", "warning"];
@@ -60,6 +58,7 @@ function status(t, reply) {
   if (a && a.kind === "waiting") return ["Waiting", "Waiting", "neutral"];
   if (t.detail === "completed" || (a && a.kind === "reported")) return ["In progress", "Reported", "info"];
   const activity = { building: "Building", testing: "Testing", reviewing: "In review", verifying: "Verifying" };
+  if (a && a.kind === "working" && !a.since) return ["In progress", "Working", "info"];
   return ["In progress", (a && activity[a.kind]) || stages[t.stage] || "Unknown", "info"];
 }
 
@@ -121,7 +120,7 @@ function response(d, t, draft, reply) {
   if (reply) {
     const picked = q.options && q.options.find(o => o.id === reply.option);
     return ui.col({ w: "full", gap: 6 }, [
-      kit.label(reply.message ? "Outcome" : "Your reply"),
+      kit.label("Reply · " + (receipts[reply.state] || ["Recorded"])[0]),
       !!picked && body(picked.label),
       body(reply.message || (receipts[reply.state] || [null, "Reply recorded."])[1]),
       reply.state === "queued" && meta("If it stays queued, ask Flight Control to check pending replies."),
@@ -165,6 +164,24 @@ function response(d, t, draft, reply) {
   ]);
 }
 
+function history(t) {
+  if (!t.recent || !t.recent.length) return null;
+  const events = [];
+  for (const e of t.recent) {
+    const previous = events[events.length - 1];
+    if (previous && previous.at.slice(0, 19) === e.at.slice(0, 19) && previous.label === e.label) previous.count++;
+    else events.push({ at: e.at, label: e.label, count: 1 });
+  }
+  return ui.col({ key: "history", w: "full", gap: 8 }, [
+    kit.rule(), kit.label("Recent activity · UTC"),
+    ...events.map(e => ui.row({ w: "full", align: "center", gap: 12, help: e.at }, [
+      kit.meta(e.at.slice(11, 19), { mono: true }),
+      kit.body(e.label + (e.count > 1 ? " × " + e.count : ""), { grow: 1, minW: 0, wrap: true }),
+      kit.meta(kit.ago(Date.parse(e.at))),
+    ])),
+  ]);
+}
+
 function details(d, row) {
   const { t, label, tone, draft, reply } = row;
   const q = t.attention;
@@ -186,9 +203,9 @@ function details(d, row) {
     kit.title(t.title, { w: "full", noWrap: false, wrap: true, selectable: true }),
     meta([stages[t.stage] !== label && stages[t.stage], ...info].filter(Boolean).join("  ·  ")),
     !!revision && body(revision, { mono: true, size: kit.size.xs, color: "muted" }),
-    !!text && body(text),
-    !!activity && activity !== label && body(activity),
+    !!activity && activity !== label && body(activity, { weight: "medium" }),
     running && !!at && meta((t.tool ? "Last tool: " + t.tool : "Last activity") + " · " + kit.ago(Date.parse(at))),
+    !!text && body(text),
     !!q && kit.rule(),
     !!q && body(q.reason, { weight: "medium" }),
     !!q && !reply && meta(q.next),
@@ -196,6 +213,7 @@ function details(d, row) {
     !q && row.group === "Check in chat" && meta(d.runId
       ? "No request is open here. Ask Flight Control to publish the next step."
       : "Read-only run. Ask Flight Control to publish its open questions using the updated factory skill."),
+    history(t),
   ]);
 }
 
@@ -243,7 +261,10 @@ function board(d) {
                 fill: on ? "surface" : "canvas", hover: on ? "surface" : "hover", cursor: "pointer",
                 onPress: () => { selected = t.id; } }, [
                 kit.meta("#" + t.id, { mono: true, color: on ? "accent" : "muted" }),
-                kit.body(t.title, { grow: 1, minW: 0, weight: on ? "semibold" : "regular", wrap: true, maxLines: 2 }),
+                ui.col({ grow: 1, minW: 0, gap: 4 }, [
+                  kit.body(t.title, { w: "full", weight: on ? "semibold" : "regular", wrap: true, maxLines: 2 }),
+                  !!t.activity && /^cargo /.test(t.activity.label) && meta(t.activity.label),
+                ]),
                 kit.chip(label, tone),
               ]);
             }),

@@ -91,7 +91,11 @@ class MissionControl(unittest.TestCase):
             self.assertEqual(entry['question']['requestId'], request)
             ctl('ack', request)
             ctl('finish', request, 'resolved', 'Checked the response')
-        self.assertIn('Checked the response', render())
+        tree = render()
+        self.assertIn('Checked the response', tree)
+        self.assertIn('Reviewed', tree)
+        self.assertIn('Branch commit ', tree)
+        self.assertIn('REPLY · RESOLVED', tree)
         self.assertEqual(ctl('status')['tickets']['7']['stage'], 'reviewed')
 
 
