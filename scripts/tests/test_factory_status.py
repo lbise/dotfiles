@@ -18,9 +18,14 @@ class FactoryStatusTest(unittest.TestCase):
             def snapshot():
                 raw = subprocess.check_output([STATUS, '--json'], cwd=tmp, env=env, text=True)
                 self.assertNotIn('private', raw)
-                return json.loads(raw)['tickets']
+                data = json.loads(raw)
+                self.assertEqual(data['version'], 2)
+                self.assertTrue(data['host'])
+                self.assertIsNone(data['runId'])
+                return data['tickets']
 
             self.assertEqual(snapshot(), [])
+            self.assertFalse((root / '.factory').exists())
             state = root / '.factory/state.json'
             state.parent.mkdir()
             state.write_text(json.dumps(dict(owner='control', slots=1, total=1, tickets={
@@ -35,11 +40,30 @@ class FactoryStatusTest(unittest.TestCase):
                 '{"message":')
             live, = snapshot()
             self.assertEqual((live['title'], live['model'], live['tool']), ('Build', 'example', 'read'))
+            self.assertEqual(live['activity']['kind'], 'working')
+            self.assertIsNone(live['revision'])
+            self.assertIsNone(live['attention'])
             end = dict(start, phase='ended', status='completed', tokens=123, cost=0.01, output='private')
             with log.open('a') as f:
                 print(json.dumps(dict(customType='delegate-task', data=end)), file=f)
             done, = snapshot()
+            self.assertEqual(done['activity']['kind'], 'reported')
             self.assertEqual((done['stage'], done['detail'], done['tokens']), ('pilot', 'completed', 123))
+            with log.open('a') as f:
+                print(json.dumps(dict(customType='delegate-task', data=start,
+                                      timestamp='2026-01-01T00:00:00Z')), file=f)
+            resumed, = snapshot()
+            self.assertIsNone(resumed['tool'])
+            self.assertIsNone(resumed['tokens'])
+            self.assertIsNone(resumed['ended'])
+
+            lock = root / 'lslocks'
+            lock.write_text('#!/bin/sh\necho "$PPID WRITE /.factory/build.lock"\n')
+            lock.chmod(0o755)
+            env['PATH'] = tmp + os.pathsep + env['PATH']
+            held, = snapshot()
+            self.assertEqual(held['detail'], 'holds build lock')
+            self.assertEqual(held['activity'], dict(kind='unknown', label='holds build lock'))
 
 
 if __name__ == '__main__':

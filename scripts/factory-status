@@ -7,6 +7,11 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'dot/.agents/skills/factory'))
+import inbox
 
 
 def events(owner):
@@ -55,6 +60,8 @@ def events(owner):
                 msg = entry.get('message', {})
                 if not isinstance(msg, dict) or 'role' not in msg:
                     continue
+                if task.get('started') and entry.get('timestamp', '') < task['started']:
+                    break  # A resumed delegate reuses its child log.
                 if 'last' not in task:
                     tool = msg.get('toolName') or next((c.get('name') for c in msg.get('content', [])
                         if isinstance(c, dict) and c.get('type') == 'toolCall'), None)
@@ -83,6 +90,19 @@ def build_locks():
     return locks
 
 
+def activity(ticket, task, lock):
+    if ticket['stage'] in ('pilot', 'review'):
+        if task.get('status'):
+            return dict(kind='reported', label='Task ' + task['status'], observedAt=task.get('ended'))
+        if lock:
+            return dict(kind='waiting' if lock.startswith('waiting') else 'unknown', label=lock)
+        if not ticket.get('activity') and task:
+            kind = 'reviewing' if ticket['stage'] == 'review' else 'working'
+            return dict(kind=kind, label='Task started; no end recorded',
+                        since=task.get('started'), observedAt=task.get('last') or task.get('started'))
+    return ticket.get('activity') or dict(kind='unknown', label='No current observation')
+
+
 def snapshot():
     state = Path('.factory/state.json')
     if not state.exists():
@@ -106,13 +126,19 @@ def snapshot():
             detail = ticket.get('blocked_note', '')[:1000]
         title = pilot.get('title') or ticket.get('branch') or 'Ticket'
         title = re.sub(r'^#' + re.escape(key) + r'\s+', '', title).strip()
+        attention, bound = inbox.display(run, key)
+        revision = ticket.get('merged_sha') or ticket.get('tip') or bound or ''
+        observation = activity(ticket, current, locks.get(ticket.get('tree')) if stage == 'pilot' else None)
         tickets.append(dict(id=key, title=title, stage=stage, detail=detail,
+                            activity={k: v for k, v in observation.items() if v and k in ('kind', 'label', 'since', 'observedAt')},
+                            summary=ticket.get('summary'), attention=attention,
+                            revision=revision if re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', revision) else None,
                             policy=ticket['integration_mode'] if stage == 'integrating' else ticket.get('policy', 'manual'),
-                            sha=(ticket.get('merged_sha') or ticket.get('tip') or '')[:8],
+                            sha=revision[:8],
                             started=current.get('started'), ended=current.get('ended'),
                             last=current.get('last'), tool=current.get('tool'),
                             model=current.get('model'), tokens=pilot.get('tokens'), cost=pilot.get('cost')))
-    return dict(project=Path.cwd().name, host=socket.gethostname().split('.')[0],
+    return dict(runId=run['runId'] if inbox.identifier(run.get('runId')) else None,
                 slots=run['slots'], total=run['total'], tickets=tickets)
 
 
@@ -122,10 +148,11 @@ if __name__ == '__main__':
     args = parser.parse_args()
     try:
         data = snapshot()
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise SystemExit(f'Cannot read factory status: {error}')
+    except (OSError, ValueError, KeyError, TypeError):
+        raise SystemExit('Cannot read factory status')
     if args.json:
-        print(json.dumps(data or dict(project=Path.cwd().name, tickets=[])))
+        print(json.dumps(dict(version=2, project=Path.cwd().name, host=socket.gethostname().split('.')[0],
+                              **(data or dict(runId=None, tickets=[])))))
     elif not data:
         raise SystemExit('No factory state here. Run from the main checkout.')
     else:

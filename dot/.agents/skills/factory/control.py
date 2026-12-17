@@ -7,6 +7,11 @@ import re
 import subprocess
 import sys
 import tempfile
+from uuid import uuid4
+
+sys.dont_write_bytecode = True
+import inbox
+from inbox import require
 
 
 STATE = Path('.factory/state.json')
@@ -21,19 +26,22 @@ FROM = {
 }
 
 
-def require(ok, reason):
-    if not ok:
-        raise SystemExit(reason)
-
-
 def git(*args, cwd='.'):
     return subprocess.check_output(['git', *args], cwd=cwd, text=True).strip()
 
 
 def save(state):
-    tmp = STATE.with_suffix('.tmp')
-    tmp.write_text(json.dumps(state, indent=2) + '\n')
-    tmp.replace(STATE)
+    with tempfile.NamedTemporaryFile(mode='w', dir=STATE.parent, delete=False) as tmp:
+        json.dump(state, tmp, indent=2)
+        tmp.write('\n')
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, STATE)
+    fd = os.open(STATE.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def allows_auto(key, *revisions):
@@ -103,15 +111,32 @@ def update(state, command, args):
         require(0 < slots <= total and not active, 'Invalid limits or unfinished run')
         branch = git('symbolic-ref', '--short', 'HEAD')
         require(not git('status', '--porcelain'), 'Start with a clean checkout')
-        return dict(owner=owner, branch=branch, slots=slots, total=total, scope=scope, mode=mode,
+        return dict(owner=owner, runId=uuid4().hex, branch=branch, slots=slots, total=total, scope=scope, mode=mode,
                     tickets={}, merged=state.get('merged', []))
 
     require(state, 'No run to resume')
     if command == 'takeover':
         require(args == (state['owner'],), 'Previous owner changed')
         state['owner'] = owner
-        return state
+        state.pop('inbox', None)
     require(owner == state['owner'], 'Another Control session owns this run')
+    if not state.get('runId'):
+        state['runId'] = uuid4().hex
+    if command == 'takeover':
+        return state
+    if command in {'publish', 'progress', 'clear'}:
+        key, *fields = args
+        t = tickets.get(key)
+        require(t and t['stage'] not in FINAL, 'No active assignment')
+        if command == 'progress':
+            inbox.progress(t, *fields)
+        else:
+            require(not fields, 'Unexpected options')
+            if command == 'publish':
+                inbox.publish(state, key, t, inbox.read_object())
+            else:
+                state.get('inbox', {}).pop(key, None)
+        return state
     key, detail, *options = args
     require(not options or command in {'integrate', 'reviewed'}, 'Unexpected options')
     require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', key), 'Invalid ticket ID')
@@ -133,6 +158,11 @@ def update(state, command, args):
 
     t = tickets.get(key)
     require(t and t['stage'] not in FINAL, 'No active assignment')
+    # A dispatch, transition or policy change supersedes the previous question.
+    entries = state.get('inbox', {})
+    outcome = entries.get(key, {}).get('reply', {}).get('state')
+    if command == 'pilot' or outcome not in ('resolved', 'rejected'):
+        entries.pop(key, None)
     if command == 'manual':
         t.update(policy='manual', escalation=detail)
         return state
@@ -143,6 +173,10 @@ def update(state, command, args):
         require(detail != t.get('pilot_id'), 'Pilot cannot review its own work')
         t[field] = detail
         return state
+    t.pop('activity', None)
+    t.pop('summary', None)
+    if command == 'pilot':
+        t.pop('tip', None)
     if command not in {'blocked', 'abandoned'}:
         require(t['stage'] in FROM.get(command, set()), 'Invalid transition')
     if command in {'ready', 'reviewed'}:
@@ -179,24 +213,52 @@ def update(state, command, args):
     return state
 
 
+def report(state):
+    # Answers are untrusted input. Show them only on explicit owner inspection.
+    return dict(state, inbox={key: dict(entry['question'], reply=entry.get('reply'))
+                              for key, entry in state.get('inbox', {}).items()})
+
+
 def main(command='status', *args):
     require(Path(git('rev-parse', '--show-toplevel')) == Path.cwd(), 'Run at checkout root')
     directory = STATE.parent
     require(not directory.is_symlink(), 'Refusing linked state directory')
     if command == 'status':
-        print(STATE.read_text() if STATE.exists() else 'No local run')
+        print(json.dumps(report(json.loads(STATE.read_text())), indent=2) if STATE.exists() else 'No local run')
         return
     require(Path('.git').is_dir(), 'Control must run in the main checkout')
     require(subprocess.run(['git', 'check-ignore', '-q', str(STATE)]).returncode == 0,
             'Ignore /.factory/ before dispatch')
     os.umask(0o077)
-    directory.mkdir(exist_ok=True)
-    with (directory / 'control.lock').open('a') as lock:
+    data = inbox.read_object() if command == 'respond' else None
+    if command == 'init':
+        directory.mkdir(exist_ok=True)
+    else:
+        require(STATE.is_file() and not STATE.is_symlink(), 'No local run')
+    lock_path = directory / 'control.lock'
+    with lock_path.open('r' if command in ('respond', 'pending', 'wake') else 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = json.loads(STATE.read_text()) if STATE.exists() else {}
-        result = update(state, command, args)
-        save(result)
-        print(STATE.read_text())
+        changed = True
+        if command == 'respond':
+            result, changed = inbox.submit(state, data)
+        elif command in ('pending', 'wake', 'ack', 'finish'):
+            require(state['owner'] and state['owner'] == os.environ.get('PI_SESSION_ID'),
+                    'Another Control session owns this run')
+            if command in ('pending', 'wake'):
+                result = inbox.pending(state)
+                if command == 'wake':
+                    result = dict(runId=state.get('runId'), queued=[
+                        e['question']['requestId'] for e in result if e['reply']['state'] == 'queued'])
+                changed = False
+            else:
+                result = inbox.handle(state, command, *args)
+        else:
+            state = update(state, command, args)
+            result = report(state)
+        if changed:
+            save(state)
+        print(json.dumps(result, indent=2))
 
 
 if __name__ == '__main__':

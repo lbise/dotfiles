@@ -1,0 +1,14 @@
+#!/usr/bin/env -S python3 -IB
+"""Queue one operator reply from stdin in the main checkout."""
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'dot/.agents/skills/factory'))
+import control
+
+try:
+    control.require(len(sys.argv) == 1, 'Expected JSON on stdin')
+    control.main('respond')
+except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.CalledProcessError):
+    raise SystemExit('Invalid request or unavailable factory inbox')

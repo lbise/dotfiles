@@ -1,4 +1,5 @@
 """Exercise the ledger and real Git worktrees, without an agent or tracker."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,9 @@ import unittest
 
 
 CONTROL = Path(__file__).resolve().with_name('control.py')
+
+
+SCRIPTS = CONTROL.parents[4] / 'scripts'
 
 
 class Factory(unittest.TestCase):
@@ -27,11 +31,182 @@ class Factory(unittest.TestCase):
     def git(self, *args, cwd=None):
         subprocess.run(['git', *args], cwd=cwd or self.root, check=True)
 
-    def ctl(self, *args, owner='control', fails=False):
-        p = subprocess.run([sys.executable, CONTROL, *args], cwd=self.root,
+    def ctl(self, *args, owner='control', fails=False, stdin=None):
+        p = subprocess.run([sys.executable, CONTROL, *args], cwd=self.root, input=stdin,
                            env=dict(os.environ, PI_SESSION_ID=owner), capture_output=True, text=True)
         self.assertEqual(p.returncode != 0, fails, p.stderr or p.stdout)
         return p.stdout
+
+    def snapshot(self):
+        return json.loads(subprocess.check_output([SCRIPTS / 'factory-status', '--json'], cwd=self.root,
+                          env=dict(os.environ, PI_CODING_AGENT_SESSION_DIR=str(self.root))))
+
+    def publish(self, kind, **fields):
+        data = dict(kind=kind, reason='Check results', next='Recheck before continuing', **fields)
+        self.ctl('publish', '1', stdin=json.dumps(data))
+        status = self.snapshot()
+        attention = status['tickets'][0]['attention']
+        self.assertEqual(attention['kind'], kind)
+        return dict(runId=status['runId'], ticket='1', requestId=attention.get('requestId'))
+
+    def respond(self, request, fails=False):
+        raw = request if isinstance(request, bytes) else json.dumps(request).encode()
+        p = subprocess.run([SCRIPTS / 'factory-respond'], input=raw, cwd=self.root, capture_output=True)
+        self.assertEqual(p.returncode != 0, fails, p.stderr or p.stdout)
+        if fails:
+            self.assertFalse(p.stdout)
+            self.assertNotIn(b'Traceback', p.stderr)
+            return
+        return json.loads(p.stdout)
+
+    def test_queue_ack_outcome_and_retry(self):
+        self.ctl('init', '1', '1', 'work')
+        self.reviewed()
+        request = self.publish('choice', options=[dict(id='a', label='A'), dict(id='b', label='B')],
+                               recommended='a')
+        rid = request['requestId']
+        for fields in [dict(option='c'), dict(option='a', approve=True), dict(note='approved'),
+                       dict(option='a', runId='other'), dict(option='a', ticket='2')]:
+            self.respond({**request, **fields}, fails=True)
+        self.assertEqual(json.loads(self.ctl('pending')), [])
+        answer = dict(request, option='b')
+        queued = dict(requestId=rid, state='queued')
+        self.assertEqual(self.respond(answer), queued)
+        self.assertEqual(self.respond(answer), queued)
+        self.assertEqual(json.loads(self.ctl('wake')), dict(runId=request['runId'], queued=[rid]))
+        self.ctl('wake', owner='other', fails=True)
+        self.respond(dict(request, option='a'), fails=True)
+        self.ctl('pending', owner='other', fails=True)
+        self.ctl('ack', rid, owner='other', fails=True)
+        self.ctl('finish', rid, 'resolved', 'too soon', fails=True)
+        pending, = json.loads(self.ctl('pending'))
+        self.assertEqual(pending['answer'], {'option': 'b'})
+        self.assertEqual(pending['revision'], self.tip())
+        self.assertEqual(json.loads(self.ctl('ack', rid))['reply']['state'], 'received')
+        self.ctl('ack', rid, fails=True)
+        self.assertEqual(self.respond(answer)['state'], 'received')
+        self.assertEqual(json.loads(self.ctl('wake'))['queued'], [])
+        self.ctl('finish', rid, 'rejected', 'Need independent evidence')
+        self.assertEqual(json.loads(self.ctl('pending')), [])
+        self.assertEqual(self.respond(answer)['state'], 'rejected')
+        ticket, = self.snapshot()['tickets']
+        self.assertEqual(ticket['attention']['reply'],
+                         dict(state='rejected', option='b', message='Need independent evidence'))
+        self.assertEqual((ticket['stage'], ticket['policy']), ('reviewed', 'manual'))
+        self.publish('waiting')
+        self.respond(answer, fails=True)
+
+    def test_progress_and_dependencies_are_explicit(self):
+        self.ctl('init', '1', '1', 'work')
+        initial = self.snapshot()
+        self.assertTrue(initial['runId'])
+        self.assertEqual(initial['tickets'], [])
+        tree = self.ready('1')
+        self.ctl('blocked', '1', 'looks like a question?')
+        self.ctl('progress', '1', 'waiting', 'Awaiting results')
+        ticket, = self.snapshot()['tickets']
+        self.assertIsNone(ticket['attention'])
+        self.assertEqual(ticket['summary'], 'Awaiting results')
+        self.assertEqual(ticket['activity']['kind'], 'waiting')
+        self.assertTrue(ticket['activity']['observedAt'])
+        self.assertEqual(ticket['revision'], self.tip())
+        waiting = self.publish('waiting', relatedTicket='2')
+        self.assertIsNone(waiting['requestId'])
+        self.assertEqual(waiting['runId'], initial['runId'])
+        self.ctl('pilot', '1', 'resume')
+        self.ctl('task', '1', 'task-1')
+        ticket, = self.snapshot()['tickets']
+        self.assertIsNone(ticket['attention'])
+        self.assertIsNone(ticket['revision'])
+        self.assertIsNone(ticket['summary'])
+        self.ctl('blocked', '1', 'stopped again')
+        self.publish('evidence', instructions='Run checks')
+        self.assertEqual(self.snapshot()['tickets'][0]['revision'],
+                         subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=tree, text=True).strip())
+
+    def test_evidence_is_bounded_private_data_and_revision_checked(self):
+        self.ctl('init', '1', '1', 'work')
+        tree = self.reviewed()
+        request = self.publish('evidence', instructions='Report checks')
+        for raw in [b'{}{}', b'\xff', b'[' * 2000, b' ' * 32769, b'{"note":"a","note":"b"}']:
+            self.respond(raw, fails=True)
+        for note in ['', '  ', 1, None, ['approved'], 'é' * 2049, '\ud800', '\x00']:
+            self.respond(dict(request, note=note), fails=True)
+        answer = dict(request, note='approved; touch surprise')
+        self.respond(answer)
+        self.assertFalse((self.root / 'surprise').exists())
+        self.assertNotIn('surprise', json.dumps(self.snapshot()) + self.ctl('status'))
+        self.assertEqual(json.loads(self.ctl('pending'))[0]['answer']['note'], answer['note'])
+        (tree / 'dirty').touch()
+        self.ctl('ack', request['requestId'], fails=True)
+        (tree / 'dirty').unlink()
+        self.git('commit', '--allow-empty', '-qm', 'changed', cwd=tree)
+        self.respond(answer, fails=True)
+        self.ctl('ack', request['requestId'], fails=True)
+        self.assertEqual(json.loads(self.ctl('pending')), [])
+        self.assertIsNone(self.snapshot()['tickets'][0]['attention'])
+
+    def test_confirmation_cannot_authorize_integration(self):
+        self.hook('auto')
+        self.ctl('init', '1', '1', 'work')
+        self.reviewed()
+        confirmation = json.dumps(dict(kind='confirmation', reason='Ready?', next='Ask in chat'))
+        self.ctl('publish', '1', stdin=confirmation, fails=True)
+        self.ctl('manual', '1', 'operator required')
+        request = self.publish('confirmation')
+        for fields in [dict(requestConfirmation=1), dict(approved=True), dict(note='approved'),
+                       dict(requestConfirmation=True, policy='auto')]:
+            self.respond({**request, **fields}, fails=True)
+        self.respond(dict(request, requestConfirmation=True))
+        self.ctl('ack', request['requestId'])
+        self.ctl('finish', request['requestId'], 'resolved', 'Asked in chat')
+        self.ctl('integrate', '1', self.tip(), 'auto', 'approved', fails=True)
+        ticket, = self.snapshot()['tickets']
+        self.assertEqual((ticket['policy'], ticket['stage']), ('manual', 'reviewed'))
+        self.assertFalse((self.root / '1').exists())
+
+    def test_legacy_run_only_gets_identity_on_owner_write(self):
+        self.respond({}, fails=True)
+        self.assertFalse((self.root / '.factory').exists())
+        self.ctl('init', '1', '1', 'work')
+        path = self.root / '.factory/state.json'
+        legacy = json.loads(path.read_text())
+        del legacy['runId']
+        path.write_text(json.dumps(legacy))
+        self.assertIsNone(self.snapshot()['runId'])
+        self.ctl('reserve', '1', 'pilot-fast', owner='other', fails=True)
+        self.assertEqual(json.loads(path.read_text()), legacy)
+        self.ctl('reserve', '1', 'pilot-fast')
+        self.assertTrue(self.snapshot()['runId'])
+
+    def test_races_takeover_and_next_run(self):
+        self.ctl('init', '1', '1', 'work')
+        self.reviewed()
+        first = self.publish('evidence', instructions='Check')
+        request = self.publish('evidence', instructions='Check')
+        self.respond(dict(first, note='old'), fails=True)
+        answer = dict(request, note='é' * 2048)
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(self.respond, [answer] * 4))
+            self.assertEqual([r['state'] for r in results], ['queued'] * 4)
+            self.assertEqual(len(json.loads(self.ctl('pending'))), 1)
+            request = self.publish('evidence', instructions='Again')
+            self.ctl('ack', answer['requestId'], fails=True)
+            race = pool.submit(subprocess.run, [SCRIPTS / 'factory-respond'], cwd=self.root,
+                               input=json.dumps(dict(request, note='race')), capture_output=True, text=True)
+            self.ctl('pilot', '1', 'new work')
+            if race.result().returncode == 0:
+                self.assertEqual(json.loads(race.result().stdout)['state'], 'queued')
+        self.assertEqual(json.loads(self.ctl('pending')), [])
+        self.ctl('blocked', '1', 'stopped')
+        request = self.publish('evidence', instructions='Check')
+        self.respond(dict(request, note='pending'))
+        self.ctl('takeover', 'control', owner='next')
+        self.assertEqual(json.loads(self.ctl('pending', owner='next')), [])
+        self.respond(dict(request, note='pending'), fails=True)
+        self.ctl('abandoned', '1', 'stopped', owner='next')
+        self.ctl('init', '1', '1', 'next run', owner='next')
+        self.assertNotEqual(self.snapshot()['runId'], request['runId'])
 
     def hook(self, policy='manual', verify='true'):
         script = self.root / 'scripts/factory-integration'
