@@ -1,0 +1,5 @@
+interface:
+  display_name: "Verify"
+  short_description: "Check acceptance criteria against the actual build and targets"
+policy:
+  allow_implicit_invocation: false

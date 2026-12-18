@@ -1,0 +1,5 @@
+interface:
+  display_name: "Review"
+  short_description: "Independently review a change against its goal and evidence"
+policy:
+  allow_implicit_invocation: false

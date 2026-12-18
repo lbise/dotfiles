@@ -1,0 +1,5 @@
+interface:
+  display_name: "Integrate"
+  short_description: "Check readiness and land an authorized reviewed change locally"
+policy:
+  allow_implicit_invocation: false
