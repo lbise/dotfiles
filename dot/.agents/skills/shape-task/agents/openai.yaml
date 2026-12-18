@@ -1,5 +1,5 @@
 interface:
-  display_name: "Spec"
+  display_name: "Shape Task"
   short_description: "Assess a prompt or ticket and define what success looks like"
 policy:
   allow_implicit_invocation: false

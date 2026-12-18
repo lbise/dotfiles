@@ -1,5 +1,5 @@
 ---
-name: spec
+name: shape-task
 description: "Assess a prompt or ticket and define what success looks like."
 disable-model-invocation: true
 ---
