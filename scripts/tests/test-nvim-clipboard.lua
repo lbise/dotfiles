@@ -3,7 +3,7 @@
 package.path = "dot/.config/nvim/lua/?.lua;" .. package.path
 
 local function setup(env, provider)
-	for _, name in ipairs({ "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "HC_TERMINAL_ID", "WAYLAND_DISPLAY", "DISPLAY", "REX_BLOCK", "TMUX" }) do
+	for _, name in ipairs({ "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "HC_TERMINAL_ID", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "REX_BLOCK", "TMUX" }) do
 		vim.env[name] = env[name]
 	end
 	vim.g.clipboard = provider
@@ -48,23 +48,32 @@ local function check_yank(env)
 	vim.cmd("normal! gg0yy")
 	local expected = "\027]52;c;" .. vim.base64.encode("clipboard-test\n") .. "\027\\"
 	assert(table.concat(output):find(expected, 1, true), "Unexpected clipboard output: " .. vim.inspect(output))
+	if env.REX_BLOCK then
+		vim.cmd("normal! p")
+		assert(vim.api.nvim_buf_line_count(0) == 2 and vim.api.nvim_get_current_line() == "clipboard-test", "Paste last Rex yank")
+	end
 end
 
 if vim.fn.has("wsl") == 0 and vim.fn.has("mac") == 0 then
 	local path = vim.env.PATH
 	vim.env.PATH = ""
 	check_yank({ REX_BLOCK = "b1" })
-	vim.cmd("normal! p")
-	assert(vim.api.nvim_buf_line_count(0) == 2 and vim.api.nvim_get_current_line() == "clipboard-test", "Paste last Rex yank")
 
 	local bin = vim.fn.tempname()
 	vim.fn.mkdir(bin)
-	for _, name in ipairs({ "wl-copy", "wl-paste" }) do
+	for _, name in ipairs({ "wl-copy", "wl-paste", "xclip" }) do
 		assert(vim.uv.fs_symlink(vim.v.progpath, bin .. "/" .. name))
 	end
 	vim.env.PATH = bin
-	setup({ REX_BLOCK = "b1", WAYLAND_DISPLAY = "wayland-1" }, nil)
+	local socket = bin .. "/wayland"
+	check_yank({ REX_BLOCK = "b1", WAYLAND_DISPLAY = socket })
+	check_yank({ REX_BLOCK = "b1", DISPLAY = ":58793" })
+	local listener = vim.uv.new_pipe(false)
+	assert(listener:bind(socket))
+	assert(listener:listen(1, function() end))
+	setup({ REX_BLOCK = "b1", WAYLAND_DISPLAY = socket }, nil)
 	assert(vim.g.clipboard == nil, "Keep native Wayland clipboard in Rex")
+	listener:close()
 	vim.fn.delete(bin, "rf")
 	vim.env.PATH = path
 end
