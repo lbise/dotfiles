@@ -1,6 +1,6 @@
 -- Clipboard provider selection. See docs/clipboard.md.
 --
--- Local sessions use the machine's clipboard tool. SSH sessions copy through
+-- Local sessions use the machine's clipboard tool. SSH and provider-less Rex sessions copy through
 -- the terminal with OSC 52; paste reads the terminal clipboard only if the
 -- terminal answers OSC 52 reads (e.g. Ghostty with clipboard-read = allow).
 -- Otherwise `p` pastes the last yank and the terminal's own paste key
@@ -106,6 +106,14 @@ function M.setup()
 		vim.g.clipboard = osc52_provider()
 	elseif vim.fn.has("wsl") == 1 then
 		vim.g.clipboard = wsl_provider()
+	elseif vim.env.REX_BLOCK ~= nil then
+		local provider = vim.fn["provider#clipboard#Executable"]()
+		if provider == "" or provider == "OSC 52" then
+			vim.g.clipboard = osc52_provider()
+			-- The probe cached its result. Reload with our last-yank paste fallback.
+			vim.g.loaded_clipboard_provider = nil
+			vim.cmd.runtime("autoload/provider/clipboard.vim")
+		end
 	end
 	-- Otherwise keep Neovim's detection (wl-copy on the Arch desktop).
 end
