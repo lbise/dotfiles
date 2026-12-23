@@ -97,9 +97,17 @@ local function is_remote()
 end
 
 -- Rex shells can outlive their display. Check the connection, not clipboard contents.
-local function stale_display(provider)
+local function rex_needs_osc52()
+	local function installed(name)
+		return vim.fn.executable(name) == 1
+	end
+
+	-- Preserve Neovim's Wayland priority, but don't call its X11 detection:
+	-- it runs xsel -o -b, which can block or consume a one-use clipboard.
 	local socket
-	if provider == "wl-copy" or provider == "wayclip" then
+	if (vim.env.WAYLAND_DISPLAY or "") ~= ""
+		and ((installed("wl-copy") and installed("wl-paste")) or (installed("waycopy") and installed("waypaste")))
+	then
 		if vim.env.WAYLAND_SOCKET then
 			return false
 		end
@@ -107,8 +115,8 @@ local function stale_display(provider)
 		if socket:sub(1, 1) ~= "/" then
 			socket = (vim.env.XDG_RUNTIME_DIR or "") .. "/" .. socket
 		end
-	elseif provider == "xclip" or provider == "xsel" then
-		if vim.fn.executable("xdpyinfo") == 1 then
+	elseif (vim.env.DISPLAY or "") ~= "" and (installed("xsel") or installed("xclip")) then
+		if installed("xdpyinfo") then
 			return vim.system({ "xdpyinfo" }, { stdout = false, stderr = false }):wait(500).code ~= 0
 		end
 		local number = vim.env.DISPLAY:match("^:(%d+)")
@@ -117,7 +125,8 @@ local function stale_display(provider)
 		end
 		socket = "/tmp/.X11-unix/X" .. number
 	else
-		return false
+		local provider = vim.fn["provider#clipboard#Executable"]()
+		return provider == "" or provider == "OSC 52"
 	end
 
 	local pipe = vim.uv.new_pipe(false)
@@ -142,14 +151,11 @@ function M.setup()
 		vim.g.clipboard = osc52_provider()
 	elseif vim.fn.has("wsl") == 1 then
 		vim.g.clipboard = wsl_provider()
-	elseif vim.env.REX_BLOCK ~= nil then
-		local provider = vim.fn["provider#clipboard#Executable"]()
-		if provider == "" or provider == "OSC 52" or stale_display(provider) then
-			vim.g.clipboard = osc52_provider()
-			-- The probe cached its result. Reload with our last-yank paste fallback.
-			vim.g.loaded_clipboard_provider = nil
-			vim.cmd.runtime("autoload/provider/clipboard.vim")
-		end
+	elseif vim.env.REX_BLOCK ~= nil and rex_needs_osc52() then
+		vim.g.clipboard = osc52_provider()
+		-- Reload any cached detection with our last-yank paste fallback.
+		vim.g.loaded_clipboard_provider = nil
+		vim.cmd.runtime("autoload/provider/clipboard.vim")
 	end
 	-- Otherwise keep Neovim's detection (wl-copy on the Arch desktop).
 end
