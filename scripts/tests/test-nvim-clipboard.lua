@@ -67,7 +67,11 @@ if vim.fn.has("wsl") == 0 and vim.fn.has("mac") == 0 then
 	vim.env.PATH = bin
 	local socket = bin .. "/wayland"
 	check_yank({ REX_BLOCK = "b1", WAYLAND_DISPLAY = socket })
+	-- Neovim probes xsel by reading the clipboard. Setup must never run it.
+	vim.fn.writefile({ "#!/bin/sh", 'echo called > "$0.called"', "exit 1" }, bin .. "/xsel")
+	vim.fn.setfperm(bin .. "/xsel", "rwx------")
 	check_yank({ REX_BLOCK = "b1", DISPLAY = ":58793" })
+	assert(not vim.uv.fs_stat(bin .. "/xsel.called"), "Setup read the X11 clipboard")
 	local listener = vim.uv.new_pipe(false)
 	assert(listener:bind(socket))
 	assert(listener:listen(1, function() end))
