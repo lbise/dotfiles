@@ -96,6 +96,42 @@ local function is_remote()
 	return vim.env.HC_TERMINAL_ID ~= nil and vim.env.WAYLAND_DISPLAY == nil and vim.fn.has("wsl") == 0
 end
 
+-- Rex shells can outlive their display. Check the connection, not clipboard contents.
+local function stale_display(provider)
+	local socket
+	if provider == "wl-copy" or provider == "wayclip" then
+		if vim.env.WAYLAND_SOCKET then
+			return false
+		end
+		socket = vim.env.WAYLAND_DISPLAY
+		if socket:sub(1, 1) ~= "/" then
+			socket = (vim.env.XDG_RUNTIME_DIR or "") .. "/" .. socket
+		end
+	elseif provider == "xclip" or provider == "xsel" then
+		if vim.fn.executable("xdpyinfo") == 1 then
+			return vim.system({ "xdpyinfo" }, { stdout = false, stderr = false }):wait(500).code ~= 0
+		end
+		local number = vim.env.DISPLAY:match("^:(%d+)")
+		if not number then
+			return false
+		end
+		socket = "/tmp/.X11-unix/X" .. number
+	else
+		return false
+	end
+
+	local pipe = vim.uv.new_pipe(false)
+	local connected
+	pipe:connect(socket, function(err)
+		connected = not err
+	end)
+	vim.wait(500, function()
+		return connected ~= nil
+	end)
+	pipe:close()
+	return not connected
+end
+
 function M.setup()
 	if vim.g.clipboard ~= nil then
 		-- core.tmux already chose the tmux provider, or the user set one.
@@ -108,7 +144,7 @@ function M.setup()
 		vim.g.clipboard = wsl_provider()
 	elseif vim.env.REX_BLOCK ~= nil then
 		local provider = vim.fn["provider#clipboard#Executable"]()
-		if provider == "" or provider == "OSC 52" then
+		if provider == "" or provider == "OSC 52" or stale_display(provider) then
 			vim.g.clipboard = osc52_provider()
 			-- The probe cached its result. Reload with our last-yank paste fallback.
 			vim.g.loaded_clipboard_provider = nil
