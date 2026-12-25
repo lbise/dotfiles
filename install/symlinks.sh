@@ -50,7 +50,7 @@ DESKTOP_LINKS=(
     # Herdr desktop app: linked by scripts/herdr-app-link below.
     ".config/walker"
     ".config/elephant/menus"
-    ".config/elephant/desktopapplications.toml"
+    ".config/elephant/elephant.toml"
     # sdl-freerdp hotkeys default to Right Shift + key: Shift+D disconnects.
     ".config/freerdp/sdl-freerdp.json"
     ".config/xdg-terminals.list"
