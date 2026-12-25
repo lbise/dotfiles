@@ -23,10 +23,8 @@ if [[ -f "$HOME/.config/shell/herdr-display.sh" ]]; then
     source "$HOME/.config/shell/herdr-display.sh"
 fi
 
-# ssh-agent must only be running on the local machine
-# When connected through SSH (or in a Herdr pane using the forwarded agent link)
-# the client's agent is used
-if [[ -z "$SSH_CONNECTION" && "$SSH_AUTH_SOCK" != */socklink-$UID/herdr ]]; then
+# leo-srv relies on forwarding even in shells that lack SSH_CONNECTION.
+if [[ $HOST != leo-srv && -z "$SSH_CONNECTION" && "$SSH_AUTH_SOCK" != */socklink-$UID/herdr ]]; then
     plugins+=(ssh-agent)
     # Setup ssh-agent for work
     if [ "$USER" = "13lbise" ]; then
