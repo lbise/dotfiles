@@ -1,0 +1,5 @@
+interface:
+  display_name: "Pick Task"
+  short_description: "Recommend one GitHub issue to shape next"
+policy:
+  allow_implicit_invocation: false
