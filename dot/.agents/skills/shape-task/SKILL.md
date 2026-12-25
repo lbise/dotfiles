@@ -40,6 +40,9 @@ Use the requested location or the project's local notes convention. Otherwise us
 
 ## Hand off, don't execute
 
-Stop after preparation. Only for **Ready**, give one handoff suited to the project's approved workflow. For a GitHub project using Ponytail, suggest `/skill:ponytail-task-to-pr #<number>` with the actual issue number **only if the ticket contains the whole agreement**. Otherwise use `/skill:ponytail-task-to-pr` in the same conversation with the agreed brief, or give a self-contained prompt pointing to the brief for a fresh session. Don't drop decisions that only exist in chat.
+Only for **Ready**, choose **one** session recommendation. Ask yourself: could an engineer who has never seen this chat implement and verify the agreed change using just the handoff and the project? Check especially for scope changes, exceptions and acceptance criteria agreed here.
 
-For other projects use their local process, not a GitHub default. Never invoke the next step, grant permission to publish, or send internal work to an external service.
+- **Ready — start a fresh session.** Prefer this when the ticket, accessible brief or a short self-contained prompt captures the whole agreement. Say which source is sufficient. For GitHub projects using Ponytail, give `/skill:ponytail-task-to-pr #<number>` with the actual number only if the ticket alone suffices. Otherwise include the complete prompt or an instruction to read the brief at its absolute path, with the ticket reference if relevant.
+- **Ready — continue in this session.** Use this when essential context would otherwise be lost. Name the specific decisions or findings still only in chat. For Ponytail, give `/skill:ponytail-task-to-pr` without arguments. Offer to capture the missing details in the ticket or a local brief for a fresh session. Don't edit the tracker without a separate explicit request.
+
+Lead with the chosen verdict, explain why in one sentence, and end with one copyable next command or prompt. Follow the project's approved workflow; don't assume GitHub. For any other verdict, give only the next step to resolve it, not an implementation command. Never switch sessions, invoke the next step, grant permission to publish, or send internal work to an external service.
