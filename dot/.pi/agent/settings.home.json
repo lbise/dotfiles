@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.10.0",
+  "lastChangelogVersion": "1.11.0",
   "defaultProvider": "anthropic",
   "defaultModel": "claude-opus-5-5",
   "defaultThinkingLevel": "high",
@@ -29,7 +29,9 @@
   "packages": [
     "npm:pi-context-view",
     "npm:pi-footer",
-    "npm:@pi-plugins/claude-oauth"
+    "npm:@pi-plugins/claude-oauth",
+    "npm:pi-web-search-lite",
+    "npm:pi-imagegen"
   ],
   "hideThinkingBlock": false,
   "tuiMode": "fullscreen",
@@ -44,7 +46,8 @@
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-context-view\",\"scope\":\"user\"}": "0.10.0",
     "{\"source\":\"npm:pi-footer\",\"scope\":\"user\"}": "0.5.1",
-    "{\"source\":\"npm:@pi-plugins/claude-oauth\",\"scope\":\"user\"}": "0.3.16"
+    "{\"source\":\"npm:@pi-plugins/claude-oauth\",\"scope\":\"user\"}": "0.3.16",
+    "{\"source\":\"npm:pi-web-search-lite\",\"scope\":\"user\"}": "0.16.0"
   },
   "notices": {
     "cacheMisses": true,
