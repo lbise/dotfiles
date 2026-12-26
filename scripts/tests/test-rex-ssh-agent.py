@@ -52,17 +52,20 @@ def test_rex():
         rex_conf = units / 'rex.service.d/ssh-agent.conf'
         gpg_conf = units / 'gpg-agent-ssh.socket.d/ssh-agent.conf'
 
-        def ssh_config():
+        def ssh_config(*options):
             # ssh expands ~ from passwd, not HOME. Redirect includes into the fixture.
             config = (home / '.ssh/config').read_text().replace('~/', f'{home}/')
             (home / 'config').write_text(config)
-            return run('ssh', '-TG', '-F', 'config', 'example.invalid').splitlines()
+            return run('ssh', '-TG', '-F', 'config', *options, 'example.invalid').splitlines()
 
         run(install, HOST='other')
         assert not any(path.exists() for path in (agent, rex_conf, gpg_conf))
-        assert 'addkeystoagent true' in ssh_config()
+        assert {'addkeystoagent true', 'forwardagent yes'} <= set(ssh_config())
         run(install)
-        assert 'addkeystoagent false' in ssh_config()
+        assert {'addkeystoagent false', 'forwardagent no'} <= set(ssh_config())
+        assert 'forwardagent yes' in ssh_config('-A')
+        (home / '.ssh/config.local').write_text('Host example.invalid\n  ForwardAgent yes\n')
+        assert 'forwardagent yes' in ssh_config()
         run('systemd-analyze', '--user', '--generators=no', 'verify', agent.name,
             'rex.service', 'gpg-agent-ssh.socket')
         assert {'ExecStartPost=', 'ExecStopPre='} <= set(gpg_conf.read_text().splitlines())

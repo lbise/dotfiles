@@ -13,7 +13,9 @@ available, but its start/stop hooks no longer change `SSH_AUTH_SOCK`.
 2. Check that the runtime socket path is unused and review any existing
    overrides. Run the usual dotfiles symlink step (`install/symlinks.sh`).
    On this host only it links the user unit, both drop-ins and the SSH
-   policy that disables automatic key addition.
+   policy that disables automatic key addition and onward SSH agent
+   forwarding by default. Use `ssh -A` or an explicit `ForwardAgent yes`
+   in `~/.ssh/config.local` only for trusted destinations.
 3. **Wait for an approved maintenance window.** Start a fresh systemd user
    manager (e.g. at the next planned reboot). Reloading units alone won't
    clear a previously imported GnuPG socket or change a running Rex server.
