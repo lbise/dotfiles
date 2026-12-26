@@ -1,0 +1,13 @@
+[Unit]
+Description=Local OpenSSH agent for leo-srv
+
+[Service]
+# The parent exits only after binding the socket.
+Type=forking
+ExecStart=/usr/bin/ssh-agent -a %t/ssh-agent.socket
+# Clean up after a crash, but not if binding an occupied path failed.
+ExecStop=/usr/bin/rm -f %t/ssh-agent.socket
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

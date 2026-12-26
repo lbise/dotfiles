@@ -67,6 +67,15 @@ else
     DOTFILES_LINKS+=(".gitconfig")
 fi
 
+if [[ $(hostname -s) == leo-srv ]]; then
+    DOTFILES_LINKS+=(
+        ".ssh/leo-srv-agent.conf"
+        ".config/systemd/user/leo-ssh-agent.service"
+        ".config/systemd/user/rex.service.d/ssh-agent.conf"
+        ".config/systemd/user/gpg-agent-ssh.socket.d/ssh-agent.conf"
+    )
+fi
+
 # Add desktop links if not on work machine
 if ! is_work; then
     DOTFILES_LINKS+=("${DESKTOP_LINKS[@]}")
